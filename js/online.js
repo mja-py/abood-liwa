@@ -36,6 +36,7 @@ export const active = () => !!race;
 export const isHost = () => !!race && race.role === 'host';
 export const myPid = () => mp().pid;
 export const inRound = () => !!race && race.live;
+export const linked = () => N.isOpen(); // a working connection right now (a guest: to the host)
 export const peers = () => (race ? race.ro : []);
 export const myRaceName = () => myName();
 export const roomCode = () => (race && race.code ? N.showCode(race.code) : '');
@@ -245,6 +246,7 @@ export function peerAt(pid) {
   const p = findP(pid); if (!p || p.gone || !race.live) return null;
   const b = p.buf; if (!b.length) return null;
   const rt = performance.now() - GHOST_DELAY;
+  if (rt - b[b.length - 1].t > 1500) return null; // nothing from that car for a while (its phone dropped): take it off the sand, so nobody hits a car frozen in place
   let i = b.length - 1; while (i > 0 && b[i].t > rt) i--;
   const a = b[i], q = b[i + 1];
   if (!q) { const s = Object.assign({}, a.s), ex = clamp((rt - a.t) / 1000, 0, 0.25); if (typeof s.x === 'number') { s.x += num(s.vx) * ex; s.y += num(s.vy) * ex; } return s; } // a little past the last one: carry it on

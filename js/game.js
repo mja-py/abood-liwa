@@ -982,7 +982,7 @@ function carStats() { const u = save.up, tk = truckOf(), acc = (1 + 0.07 * u.eng
 const wallGoal = () => { const k = nextGate(); return k > 3 ? '' : T('wallGoal', T('wallName')[k - 1], T('need')[k - 1]); }; // what stands between the player and the next layer
 const xpNeed = l => 70 + 50 * l + 5 * l * l, RANKS = [1, 3, 6, 10, 15];
 // what each level opens. The next one is always on show, on the results card and the missions sheet, so there is something to play for.
-const UNLOCKS = [[2, 'un_arena'], [3, 't_pickup'], [4, 'un_slot'], [5, 'un_arena'], [6, 't_buggy'], [8, 'un_slot'], [9, 'un_arena'], [10, 't_monster'], [13, 't_wagon'], [15, 't_rally'], [18, 't_rail']]; // un_arena: a new arena for the golden date challenge (ARENAS)
+const UNLOCKS = [[3, 't_pickup'], [4, 'un_slot'], [6, 't_buggy'], [8, 'un_slot'], [10, 't_monster'], [13, 't_wagon'], [15, 't_rally'], [18, 't_rail']]; // the challenge arenas open with the engine instead (ARENAS)
 const nextUnlock = () => { const u = UNLOCKS.find(q => q[0] > save.lvl); return u ? T('unNext', u[0], T(u[1])) : ''; };
 function rankRow(top) { // rank, level, a bar of experience towards the next level
   const mkEl = (tag, txt) => { const e = document.createElement(tag); if (txt !== undefined) e.textContent = txt; return e; }, bar = mkEl('div'), fill = mkEl('i'); bar.className = 'pbar'; fill.style.width = Math.round(save.xp / xpNeed(save.lvl) * 100) + '%'; bar.append(fill);
@@ -1170,26 +1170,30 @@ function tutEnd(finished) { // finished, skipped, or the run ended under it
 // It took the place of the races. An arena of open sand is strewn thick with golden dates, and whoever has gathered the most when the
 // clock runs out (one minute or three) wins. Alone it is Abood against two drivers in the game, Salem and Hamad; online it is two or
 // three friends (online.js). Every car is solid: cars bump, push and block each other, the drivers in the game too.
-// The field is dealt from a seed, so every phone in an online room sees the same dates: CH_N of them at once, each placed from the seed,
+// The field is dealt from a seed, so every phone in an online room sees the same dates: the arena's n of them at once, each placed from the seed,
 // its number and how many times it has been taken (g), so a date that is taken comes back somewhere else in the arena a moment later.
-const ARENAS = [{ id: 'home', x: -3000, y: 200, lvl: 1 }, { id: 'salt', x: 9900, y: -7000, lvl: 2 }, { id: 'palms', x: -10200, y: -7600, lvl: 5 }, { id: 'far', x: -7300, y: -20700, lvl: 9 }]; // open sand found by sampling the ground: home dunes, the flat salt, palms to weave through, and the far north
-const CH_R = 1300, CH_N = 70, CH_DUR = [60, 180], CAR_L = 20, CAR_W = 32, CH_BACK = 0.6; // a car's solid shape: a capsule, a line 2 CAR_L long along its heading with CAR_W round it, so about 104 by 64 like the body drawn
+// Three arenas, one in each area, opened by the engine of the car in use, as the great dunes are: the camp sands from the start, the salt
+// flat at engine 3 and the northern sands at engine 5. Each is the widest open sand found there by sampling the ground (no great dune face
+// inside, little standing in the way): r is its radius, n how many golden dates lie in it at once, about one every 360 px, room to drive.
+const ARENAS = [{ id: 'home', x: -4000, y: -200, r: 1800, n: 64, eng: 0 }, { id: 'salt', x: 9400, y: -8000, r: 2400, n: 110, eng: 3 }, { id: 'far', x: -7400, y: -21200, r: 2400, n: 110, eng: 5 }];
+const CH_DUR = [60, 180], CAR_L = 20, CAR_W = 32, CH_BACK = 0.6; // a car's solid shape: a capsule, a line 2 CAR_L long along its heading with CAR_W round it, so about 104 by 64 like the body drawn
 const arenaOf = id => ARENAS.find(a => a.id === id) || ARENAS[0];
-const arenaOpen = a => save.lvl >= a.lvl && zoneAt(a.x, a.y) <= gateMax(); // its level reached, and a car that could drive to that area
+const arenaOpen = a => save.up.engine >= a.eng; // the engine of the car in use
 const CH_PAY = [[50, 25, 10], [140, 70, 30]]; // dirhams for first, second and third place, in one minute and in three; and 1 for each golden date
 // The two drivers in the game. They are not on rails: each drives its own car, picks which date to go for, slows for a tight turn and
 // for a climb, steers round palms and tents, backs out when it is stuck, and is pushed about by every other car. Salem is easy-going;
 // Hamad is quicker, thinks faster, and leaves alone a date the player is closer to.
 const BOTS = [{ truck: 'pickup', col: 'teal', top: 150, acc: 240, turn: 2.1, react: 1.7, noise: 950, lag: 0.9, smart: 0 }, { truck: 'buggy', col: 'yellow', top: 190, acc: 300, turn: 2.4, react: 1.2, noise: 650, lag: 0.55, smart: 1 }]; // measured with an autopilot: a greedy driver gathers 50 to 70 a minute and a casual one 30 to 50; Salem gets about 28, Hamad about 40
 const chStartAt = (a, slot) => ({ x: a.x + [0, -115, 115][slot % 3], y: a.y + 60 + (slot > 2 ? 110 : 0), ang: -Math.PI / 2 }); // three abreast on the line, facing north
-function chSpot(d) { // where date d lies in its g'th life: open sand inside the arena, clear of anything standing, and of the start line at first
-  const ch = run.ch, a = ch.arena, r = rng((ch.seed ^ Math.imul(d.i + 1, 0x9E3779B1) ^ Math.imul(d.g + 7, 0x85EBCA6B)) | 0);
-  for (let k = 0; ; k++) { const dd = CH_R * 0.93 * Math.sqrt(r()), an = r() * TAU, x = Math.round(a.x + Math.cos(an) * dd), y = Math.round(a.y + Math.sin(an) * dd); // rounded, so two phones never disagree over a last digit
+function chSpot(d) { // where date d lies in its g'th life: first in its own patch of the arena, then in a patch drawn from the seed; open sand, clear of anything standing, and of the start line at first
+  const ch = run.ch, a = ch.arena, n = a.n, r = rng((ch.seed ^ Math.imul(d.i + 1, 0x9E3779B1) ^ Math.imul(d.g + 7, 0x85EBCA6B)) | 0), cell = a.r * 0.92 * Math.sqrt(Math.PI / n) * 0.45;
+  const j = d.g ? Math.floor(r() * n) : d.i; // the patches lie on a sunflower spiral, so they share the arena evenly
+  for (let k = 0; ; k++) { const pr = a.r * 0.92 * Math.sqrt((j + 0.5) / n), pa = j * 2.39996323, x = Math.round(a.x + Math.cos(pa) * pr + (r() * 2 - 1) * cell), y = Math.round(a.y + Math.sin(pa) * pr + (r() * 2 - 1) * cell); // rounded, so two phones never disagree over a last digit
     if (k < 12 && ((d.g === 0 && Math.abs(x - a.x) < 230 && Math.abs(y - a.y - 60) < 120) || PROPS.some(p => p.rad && Math.abs(p.x - x) < 220 && Math.abs(p.y - y) < 220 && Math.hypot(p.x - x, p.y - p.rad * 0.35 - y) < p.rad + 34))) continue;
     d.x = x; d.y = y; return; } }
 function chStart(cfg) { // cfg: arena, dur, seed; online also ro (the players) and me (my id)
   const a = arenaOf(cfg.arena), dur = CH_DUR.includes(cfg.dur) ? cfg.dur : 60, ch = run.ch = { arena: a, dur, left: dur, seed: (cfg.seed >>> 0) || 1, online: !!cfg.ro, host: !!cfg.host, dates: [], riv: [], sc: 0, pend: 0, over: false, wait: 0, beep: 0, fenceT: 0, boardT: 0, bumps: 0 };
-  for (let i = 0; i < CH_N; i++) { const d = { i, g: 0, x: 0, y: 0, off: false, pend: false, back: 0 }; chSpot(d); ch.dates.push(d); }
+  for (let i = 0; i < a.n; i++) { const d = { i, g: 0, x: 0, y: 0, off: false, pend: false, back: 0 }; chSpot(d); ch.dates.push(d); }
   let mine = 1; // alone, Abood starts in the middle with a driver on each side
   if (ch.online) { const me = cfg.ro.find(p => p.pid === cfg.me); mine = me ? me.slot : 0; for (const p of cfg.ro) if (p.pid !== cfg.me) ch.riv.push(Object.assign(rival(chStartAt(a, p.slot)), { peer: true, pid: p.pid, name: p.name || T('abood'), truck: p.truck, col: p.col, slot: p.slot })); }
   else BOTS.forEach((b, i) => ch.riv.push(Object.assign(rival(chStartAt(a, i * 2)), { bot: b, pid: 'bot' + i, name: T('rivals')[i], truck: b.truck, col: b.col })));
@@ -1273,15 +1277,16 @@ function chCollide() {
   car.x = me.x; car.y = me.y; car.vx = me.vx; car.vy = me.vy;
 }
 function chFence(o, dt, mine) { // the edge of the arena: the sand there turns a car back in
-  const a = run.ch.arena, dx = o.x - a.x, dy = o.y - a.y, d = Math.hypot(dx, dy); if (d < CH_R) return;
+  const a = run.ch.arena, dx = o.x - a.x, dy = o.y - a.y, d = Math.hypot(dx, dy); if (d < a.r) return;
   const nx = dx / d, ny = dy / d, vn = o.vx * nx + o.vy * ny; if (vn > 0) { o.vx -= nx * vn * Math.min(1, dt * 6); o.vy -= ny * vn * Math.min(1, dt * 6); } o.vx -= nx * 420 * dt; o.vy -= ny * 420 * dt;
-  if (d > CH_R + 120) { o.x = a.x + nx * (CH_R + 120); o.y = a.y + ny * (CH_R + 120); }
+  if (d > a.r + 120) { o.x = a.x + nx * (a.r + 120); o.y = a.y + ny * (a.r + 120); }
   if (mine && run.ch.fenceT <= 0) { run.ch.fenceT = 5; note(T('chFence'), 'baba', 2.4); }
 }
 function chTick(dt) { // every frame of a challenge, after the car has moved
   const ch = run.ch; ch.fenceT -= dt;
-  // a claim lost in a dropped connection is asked again each second; after 4 s unanswered the date comes back
-  if (ch.online && !ch.host && ch.pend) for (const d of ch.dates) { if (!d.pend) continue; const t0 = d.pt; d.pt += dt; if (d.pt > 4) { d.pend = false; d.off = false; ch.pend = Math.max(0, ch.pend - 1); } else if (Math.floor(d.pt) > Math.floor(t0)) O.claim(d.i, d.g); }
+  // a claim lost in a dropped connection is asked again each second; after 4 s unanswered the date comes back. While the host cannot be
+  // reached at all the claims just wait (the date stays yours on the screen) and are asked again when it is back
+  if (ch.online && !ch.host && ch.pend && O.linked()) for (const d of ch.dates) { if (!d.pend) continue; const t0 = d.pt; d.pt += dt; if (d.pt > 4) { d.pend = false; d.off = false; ch.pend = Math.max(0, ch.pend - 1); } else if (Math.floor(d.pt) > Math.floor(t0)) O.claim(d.i, d.g); }
   for (const d of ch.dates) if (d.back > 0 && (d.back -= dt) <= 0) { d.back = 0; if (!d.pend) d.off = false; }
   for (const p of ch.riv) if (p.gone) continue; else if (p.bot) { if (!ch.over) botDrive(p, dt); else { p.vx *= 0.94; p.vy *= 0.94; p.x += p.vx * dt; p.y += p.vy * dt; } } else peerPose(p, dt);
   chCollide(); chFence(car, dt, true); for (const p of ch.riv) if (p.bot) chFence(p, dt);
@@ -1660,8 +1665,8 @@ function render(dt) {
   decals(c, x0, y0, x1, y1);
   const goal = null, chOn = run.ch && st !== 'menu' && st !== 'load';
   if (chOn) { // the edge of the arena: a dashed line on the sand with a pole and a red pennant every so often
-    const a = run.ch.arena; c.strokeStyle = 'rgba(255,250,240,.75)'; c.lineWidth = 8; c.setLineDash([30, 22]); c.lineDashOffset = -t * 20; c.beginPath(); c.arc(a.x, a.y, CH_R, 0, TAU); c.stroke(); c.setLineDash([]);
-    for (let i = 0; i < 48; i++) { const an = i / 48 * TAU, x = a.x + Math.cos(an) * CH_R, y = a.y + Math.sin(an) * CH_R; if (x < x0 - 60 || x > x1 + 60 || y < y0 - 90 || y > y1 + 30) continue;
+    const a = run.ch.arena; c.strokeStyle = 'rgba(255,250,240,.75)'; c.lineWidth = 8; c.setLineDash([30, 22]); c.lineDashOffset = -t * 20; c.beginPath(); c.arc(a.x, a.y, a.r, 0, TAU); c.stroke(); c.setLineDash([]);
+    for (let i = 0, np = Math.round(a.r / 27); i < np; i++) { const an = i / np * TAU, x = a.x + Math.cos(an) * a.r, y = a.y + Math.sin(an) * a.r; if (x < x0 - 60 || x > x1 + 60 || y < y0 - 90 || y > y1 + 30) continue;
       c.strokeStyle = INK; c.lineWidth = 4; c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - 58); c.stroke(); c.fillStyle = i % 2 ? SHEMAGH : '#fffaf0'; c.beginPath(); c.moveTo(x, y - 58); c.lineTo(x + 26 + Math.sin(t * 6 + i) * 3, y - 50); c.lineTo(x, y - 42); c.closePath(); c.fill(); c.lineWidth = 2; c.stroke(); } }
   const tg = run.tut && !(run.tut.ok > 0) && (st === 'play' || st === 'pause') ? tutGoal() : null;
   if (tg) { // the first lesson's target: a turning ring and a column of light, and for the ramp, chevrons running up to it
@@ -1761,7 +1766,7 @@ function drawMap(cnv, big) { // big: the whole reserve, for the map sheet. Other
     [[9800, -5600], [9000, -22400], [-8200, -25400], [900, -9000], [-9800, -5400]].forEach(([wx, wy], i) => { const x = px(wx), y = py(wy); g.lineWidth = 3 * u; g.strokeStyle = 'rgba(255,250,240,.8)'; g.strokeText(names[i + 1], x, y); g.fillStyle = INK; g.fillText(names[i + 1], x, y); });
     T('wallMap').forEach((nm, i) => { const x = px(-200), y = py(RNG[i].y + 700); g.lineWidth = 3 * u; g.strokeStyle = 'rgba(43,26,18,.75)'; g.strokeText(nm, x, y); g.fillStyle = '#fffaf0'; g.fillText(nm, x, y); }); } // and the two 'arqoubs, in white
   if (run.ch && live) { const ch = run.ch, a = ch.arena; // the challenge: the arena's edge, its golden dates, and the other cars as dots in their colours
-    g.strokeStyle = '#fffaf0'; g.lineWidth = 2 * u; g.setLineDash([5 * u, 4 * u]); g.beginPath(); g.arc(px(a.x), py(a.y), CH_R * k, 0, TAU); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = '#fffaf0'; g.lineWidth = 2 * u; g.setLineDash([5 * u, 4 * u]); g.beginPath(); g.arc(px(a.x), py(a.y), a.r * k, 0, TAU); g.stroke(); g.setLineDash([]);
     g.fillStyle = '#ffd23c'; g.strokeStyle = INK; g.lineWidth = 0.8 * u; for (const d of ch.dates) if (!d.off) { g.beginPath(); g.arc(px(d.x), py(d.y), (big ? 1.6 : 2.6) * u, 0, TAU); g.fill(); g.stroke(); }
     for (const p of ch.riv) if (!p.gone && p.vis) { const w = big ? [px(p.x), py(p.y)] : rim(p.x, p.y); g.fillStyle = (COLORS[p.col] || COLORS.white).main; g.strokeStyle = INK; g.lineWidth = 1.4 * u; g.beginPath(); g.arc(w[0], w[1], 4.4 * u, 0, TAU); g.fill(); g.stroke(); } }
   if (live) { g.save(); g.translate(px(car.x), py(car.y)); g.rotate(car.ang); g.fillStyle = SHEMAGH; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.6 * u; const a = big ? 0.8 * u : 1.15 * u;
@@ -1932,10 +1937,12 @@ function openSheet(id) {
     body.append(el('p', 'label', T('chNote')));
     const dr = el('div', 'ch-durs'); dr.append(el('b', '', T('chTime'))); for (const d of CH_DUR) { const b = el('button', 'chip' + (save.chD === d ? ' on' : ''), T('chDur', d)); b.type = 'button'; b.setAttribute('aria-pressed', save.chD === d); b.onclick = () => { save.chD = d; persist(); openSheet('challenge'); }; dr.append(b); } body.append(dr);
     if (!arenaOpen(arenaOf(save.chA))) save.chA = 'home';
-    for (const a of ARENAS) { const open = arenaOpen(a), on = save.chA === a.id, row = el('div', 'rrow' + (on ? ' daily' : '')), info = el('div', 'rinfo'), best = [60, 180].map(d => save.chBest[a.id + ':' + d] || 0);
-      info.append(el('b', '', T('a_' + a.id)), el('small', '', T('ad_' + a.id))); if (best[0] || best[1]) info.append(el('small', 'won', T('chBest', best[0], best[1])));
-      const btn = el('button', on ? 'btn sec' : 'btn', on ? T('chPicked') : save.lvl < a.lvl ? T('locked', a.lvl) : !open ? T('raceNeed') : T('chPick')); btn.type = 'button'; btn.disabled = on || !open;
-      btn.onclick = () => { save.chA = a.id; persist(); openSheet('challenge'); }; row.append(info, btn); body.append(row); }
+    const ar = el('div', 'ch-arenas'); // the three arenas side by side, so the start buttons below never need a scroll
+    for (const a of ARENAS) { const open = arenaOpen(a), on = save.chA === a.id, best = Math.max(save.chBest[a.id + ':60'] || 0, save.chBest[a.id + ':180'] || 0), b = el('button', 'ch-arena' + (on ? ' on' : '') + (open ? '' : ' shut'));
+      b.type = 'button'; b.disabled = !open; b.setAttribute('aria-pressed', on); b.append(el('b', '', T('a_' + a.id)), el('small', '', open ? T('ad_' + a.id) : T('chEngine', a.eng)));
+      if (open && best) b.append(el('small', 'won', T('chBest1', best)));
+      b.onclick = () => { save.chA = a.id; persist(); openSheet('challenge'); }; ar.append(b); }
+    body.append(ar);
     const go = el('div', 'ch-go'), solo = el('button', 'btn', T('chSolo')), fr = el('button', 'btn alt', T('mp_btn')); solo.type = fr.type = 'button';
     solo.onclick = () => { closeSheet(); startRun(chCfg(save.chA, save.chD)); }; fr.onclick = () => { closeSheet(); O.open(); };
     go.append(solo, fr); body.append(go, el('p', 'hint', T('chFoot', save.chWins)));
@@ -2012,7 +2019,8 @@ O.init({ T, getLang,
   syncState: () => ({ seed: run.ch.seed, left: run.ch.left, gens: run.ch.dates.map(d => d.g), sc: chScores() }),
   onSync: m => { const ch = run.ch; if (!ch || !ch.online || ch.host) return; (Array.isArray(m.gens) ? m.gens : []).forEach((g, i) => { const d = ch.dates[i]; if (d && g > d.g) { d.g = g; chSpot(d); d.off = false; d.back = 0; if (d.pend) { d.pend = false; ch.pend = Math.max(0, ch.pend - 1); } } }); chScoresIn(m.sc || {}); if (typeof m.left === 'number') ch.left = Math.min(ch.left, m.left); },
   onPeers: () => { const ch = run.ch; if (ch && ch.online) for (const p of ch.riv) { const q = O.peers().find(x => x.pid === p.pid); if (!q || q.gone) p.gone = true; } if (st === 'over') chButtons(); },
-  onHostGone: () => { if (run.ch && run.ch.online && !run.done && (st === 'play' || st === 'pause')) chFinish(); else if (st === 'over') chButtons(); }, // the host's count is lost with the host: what this phone saw stands
+  onHostGone: () => { const ch = run.ch; if (!ch || !ch.online || run.done) { if (st === 'over') chButtons(); return; } // the host left mid-round: this phone plays the round out on its own, keeping every date it was waiting on
+    for (const d of ch.dates) if (d.pend) { d.pend = false; ch.sc++; d.g++; chSpot(d); d.back = CH_BACK; } ch.pend = 0; ch.host = true; ch.alone = true; for (const p of ch.riv) p.gone = true; note(T('chAlone'), 'baba', 3.5); if (ch.over) chFinish(); },
   onLeave: () => { if (st === 'over') chButtons(); else if ((st === 'play' || st === 'pause') && run.ch && run.ch.online && !run.done) endRun(true); }, // left the room mid-round: that round is not finished
 });
 onLang(() => O.relang());

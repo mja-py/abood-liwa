@@ -8,7 +8,7 @@
 // Dropped connections: each side sends a heartbeat every second and treats 5 s of silence as a drop. A guest then
 // keeps trying to reconnect to the same code; the host keeps the room and its place open. online.js decides what a
 // returning player means.
-export const PROTO = 2;                                   // bump when the message shape changes
+export const PROTO = 3;                                   // bump when the message shape changes
 export const MAX_GUESTS = 2;                              // a room is the host and up to two friends
 const PFX = 'abood-liwa-v1-';                             // room ids on the broker: one namespace for this game
 const LIB = new URL('./vendor/peerjs.min.js', import.meta.url).href;
