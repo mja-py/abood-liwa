@@ -2,6 +2,7 @@
 // One canvas, no image files: the dunes, the buggy, Abood and every landmark are drawn in code,
 // then baked into cached tiles and sprites so each frame mostly copies images.
 import { T, getLang, applyLang, setLang, onLang, hasStoredLang, FLAG } from './i18n.js?v=__BUILD__';
+import * as O from './online.js?v=__BUILD__';
 
 const TAU = Math.PI * 2, INK = '#2b1a12', SHEMAGH = '#c8202b';
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -19,9 +20,19 @@ const APP = !!navigator.standalone || matchMedia('(display-mode: standalone), (d
 
 // ---------- save data ----------
 const SAVE_KEY = 'abood-liwa-v1';
-const save = { coins: 0, best: 0, cards: [], color: 'white', colors: ['white'], tank: 0, muted: false, runs: 0, xp: 0, lvl: 1, up: {}, missions: [], mrec: [], medals: {}, times: {}, day: '', streak: 0, truck: 'classic', trucks: ['classic'] };
+const save = { coins: 0, best: 0, cards: [], color: 'white', colors: ['white'], tank: 0, muted: false, runs: 0, xp: 0, lvl: 1, up: {}, missions: [], mrec: [], day: '', streak: 0, truck: 'classic', trucks: ['classic'] };
 try { Object.assign(save, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}')); } catch (e) {}
-save.up = Object.assign({ engine: 0, tyres: 0, balance: 0, tank: Math.min(5, save.tank || 0), magnet: 0, turbo: 0, gear: 0, exhaust: 0 }, save.up); if (!save.wins) save.wins = {}; if (!save.wall) save.wall = 0; // wall: how many of the great ridges this player has crossed
+save.up = Object.assign({ engine: 0, tyres: 0, balance: 0, tank: Math.min(5, save.tank || 0), magnet: 0, turbo: 0, gear: 0, exhaust: 0 }, save.up); if (!save.wall) save.wall = 0; // wall: how many of the great ridges this player has crossed
+// Upgrades belong to a car: every vehicle has its own engine, turbo, tyres and the rest (save.ups, by vehicle), so a new one starts from
+// nothing and has to be built up. They used to be one set shared by every car: each car already owned keeps that set, so nothing is lost.
+const UP0 = { engine: 0, tyres: 0, balance: 0, tank: 0, magnet: 0, turbo: 0, gear: 0, exhaust: 0 };
+if (!save.ups) { save.ups = {}; for (const id of save.trucks) save.ups[id] = Object.assign({}, save.up); }
+for (const id of Object.keys(save.ups)) save.ups[id] = Object.assign({}, UP0, save.ups[id]);
+const upOf = id => save.ups[id] || (save.ups[id] = Object.assign({}, UP0));
+delete save.up; Object.defineProperty(save, 'up', { get: () => upOf(save.truck), enumerable: false, configurable: true }); // save.up: the car in use. Not saved itself: save.ups is
+// The races (checkpoints against the clock, with medals, ghosts and rivals) gave way to the golden date challenge: what they kept is let go.
+for (const k of ['medals', 'times', 'wins']) delete save[k]; try { localStorage.removeItem('abood-liwa-ghost5'); } catch (e) {}
+if (!save.chBest) save.chBest = {}; if (!save.chWins) save.chWins = 0; if (!save.chA) save.chA = 'home'; if (save.chD !== 180) save.chD = 60; // best scores by arena and time, wins, and the arena and time last chosen
 if (save.tut === undefined) save.tut = save.runs > 0 ? 1 : 0; // the first lesson is for a first visit: 0 until it has been finished or skipped. Anyone who has already driven does not need it.
 // What the player has uncovered. The big map starts under a haze and clears where the car has been: FOG is a grid of 56 x 56 squares
 // of 256 px, one mark each, set once the car has come within FOG_R of the middle of the square. It is kept in the save as text.
@@ -40,7 +51,7 @@ const persist = () => { try { if (fogDirty) { save.fog = fogText(); fogDirty = f
 // missions are dealt afresh; and at map 4 the uncovered map and the places spotted start again too. Map 5: the same journey, half as
 // long again in every direction, and the 'arqoubs end in a knife of a crest with a sudden drop beyond.
 const grew = save.map !== 5 && save.runs > 0; // someone who drove the reserve as it was is told once (boot)
-if (save.map !== 5) { save.times = {}; for (const k of Object.keys(save.medals)) if (k.startsWith('daily:')) delete save.medals[k]; save.missions = []; save.wall = 0; save.map = 5; persist(); try { for (const k of ['', '2', '3', '4']) localStorage.removeItem('abood-liwa-ghost' + k); } catch (e) {} }
+if (save.map !== 5) { save.missions = []; save.wall = 0; save.map = 5; persist(); try { for (const k of ['', '2', '3', '4']) localStorage.removeItem('abood-liwa-ghost' + k); } catch (e) {} }
 const COLORS = { // white first: the classic desert car, and Abood's red shemagh stands out against it
   white: { main: '#fbf9f2', dark: '#8f887a', trim: SHEMAGH, cost: 0 }, teal: { main: '#1f7a74', dark: '#123f3c', trim: '#fffaf0', cost: 150 },
   yellow: { main: '#f2c230', dark: '#7a5a12', trim: '#2b1a12', cost: 300 }, red: { main: SHEMAGH, dark: '#6e1118', trim: '#fffaf0', cost: 500 },
@@ -63,7 +74,7 @@ const SITES = [ // the order is the order of the numbers on the map. Home: the c
 ];
 const REST = { camp: 1, well: 1, village: 1, farcamp: 1 }; // where a tank is topped up, once a run each: a stop in every area, and the old well
 for (const s of SITES) { s.f2 = s.r * s.r; s.coins = s.hill ? 300 : Math.round(10 + Math.hypot(s.x, s.y) / 330); } // the further from the camp a place is, the more its postcard pays; the top of Tal Moreeb is the last and pays most
-const site = id => SITES.find(s => s.id === id) || WAYS[id]; // a place, or a big dune that a race goes round (WAYS, further down)
+const site = id => SITES.find(s => s.id === id) || WAYS[id], reach = s => s.hill ? 130 : s.r + 50; // a place, or one of the big home dunes (WAYS, further down); reach: how near counts as being there
 const fogAt = (x, y) => { const i = Math.floor((x - CX + FOG_O) / FOG_C), j = Math.floor((y - CY + FOG_O) / FOG_C); return i >= 0 && i < FOG_N && j >= 0 && j < FOG_N && FOG[j * FOG_N + i] === 1; }; // has this point been uncovered
 function uncover(x, y, r = FOG_R) { // clear the haze round a point. Returns how many squares inside the reserve were new.
   let n = 0; const i0 = Math.max(0, Math.floor((x - CX - r + FOG_O) / FOG_C)), i1 = Math.min(FOG_N - 1, Math.floor((x - CX + r + FOG_O) / FOG_C)), j0 = Math.max(0, Math.floor((y - CY - r + FOG_O) / FOG_C)), j1 = Math.min(FOG_N - 1, Math.floor((y - CY + r + FOG_O) / FOG_C));
@@ -971,7 +982,7 @@ function carStats() { const u = save.up, tk = truckOf(), acc = (1 + 0.07 * u.eng
 const wallGoal = () => { const k = nextGate(); return k > 3 ? '' : T('wallGoal', T('wallName')[k - 1], T('need')[k - 1]); }; // what stands between the player and the next layer
 const xpNeed = l => 70 + 50 * l + 5 * l * l, RANKS = [1, 3, 6, 10, 15];
 // what each level opens. The next one is always on show, on the results card and the missions sheet, so there is something to play for.
-const UNLOCKS = [[2, 'un_race'], [3, 't_pickup'], [4, 'un_slot'], [5, 'un_race'], [6, 't_buggy'], [7, 'un_grand'], [8, 'un_slot'], [9, 'un_race'], [10, 't_monster'], [11, 'un_race'], [12, 'un_race'], [13, 't_wagon'], [15, 't_rally'], [18, 't_rail']];
+const UNLOCKS = [[2, 'un_arena'], [3, 't_pickup'], [4, 'un_slot'], [5, 'un_arena'], [6, 't_buggy'], [8, 'un_slot'], [9, 'un_arena'], [10, 't_monster'], [13, 't_wagon'], [15, 't_rally'], [18, 't_rail']]; // un_arena: a new arena for the golden date challenge (ARENAS)
 const nextUnlock = () => { const u = UNLOCKS.find(q => q[0] > save.lvl); return u ? T('unNext', u[0], T(u[1])) : ''; };
 function rankRow(top) { // rank, level, a bar of experience towards the next level
   const mkEl = (tag, txt) => { const e = document.createElement(tag); if (txt !== undefined) e.textContent = txt; return e; }, bar = mkEl('div'), fill = mkEl('i'); bar.className = 'pbar'; fill.style.width = Math.round(save.xp / xpNeed(save.lvl) * 100) + '%'; bar.append(fill);
@@ -979,11 +990,10 @@ function rankRow(top) { // rank, level, a bar of experience towards the next lev
 }
 const CH_WIN = 3.2, CH_MAX = 5, CH_MIN = 15; // combo: seconds to land the next stunt, the top multiplier, and the smallest stunt that counts
 const rankOf = l => { let r = 0; for (let i = 0; i < RANKS.length; i++) if (l >= RANKS[i]) r = i; return r; };
-const fmtTime = s => Math.floor(s / 60) + ':' + (s % 60 < 10 ? '0' : '') + (s % 60).toFixed(1);
 function addXP(n) {
   save.xp += Math.round(n);
   while (save.xp >= xpNeed(save.lvl)) { save.xp -= xpNeed(save.lvl); save.lvl++; const c = 20 * save.lvl, un = UNLOCKS.find(q => q[0] === save.lvl); save.coins += c; run.lvlUp = save.lvl; note(T('lvlUp', save.lvl, c) + (un ? ' · ' + T('unNow', T(un[1])) : ''), 'card', 3.8); play('zone', 1.2);
-    if (run.live && !run.race && st === 'play') { run.fuel = Math.min(run.max, run.fuel + 20); run.low = false; spark(car.x, car.y - 60, 20); } } // a new level in the middle of a run tops up the tank
+    if (run.live && !run.ch && st === 'play') { run.fuel = Math.min(run.max, run.fuel + 20); run.low = false; spark(car.x, car.y - 60, 20); } } // a new level in the middle of a run tops up the tank
 }
 // Missions are dealt at random from the kinds below. Each kind has: its category, the level it first appears at, its target at
 // level 1, how much the target grows per level, a cap, a rounding step, and a prize weight. Three things make missions harder as the
@@ -998,14 +1008,15 @@ const MK = {
   spin: ['s', 2, 1, 0.25, 5, 1, 1.3], stunt: ['s', 1, 550, 150, 8000, 50, 1.2], combo: ['s', 2, 2, 0.34, CH_MAX, 1, 1.3],
   ramp: ['s', 1, 2, 0.5, 10, 1, 1.1], hoop: ['s', 2, 1, 0.34, 6, 1, 1.4], boost: ['d', 1, 2, 0.5, 8, 1, 1],
   visit: ['e', 1, 2, 0.34, 6, 1, 1.2], goto: ['e', 1, 1, 0, 1, 1, 1], dash: ['e', 3, 1, 0, 1, 1, 1.4], deliver: ['e', 2, 2, 0, 2, 1, 1.5], summit: ['e', 3, 1, 0, 1, 1, 1.5], reem: ['e', 2, 3, 0.6, 10, 1, 1.2],
-  race: ['r', 2, 1, 0, 1, 1, 1.3], win: ['r', 3, 1, 0, 1, 1, 1.7], medal: ['r', 3, 1, 0.2, 3, 1, 1.6],
+  race: ['r', 2, 1, 0, 1, 1, 1.3], win: ['r', 3, 1, 0, 1, 1, 1.7], chgold: ['r', 3, 8, 1, 40, 1, 1.5], // r: the golden date challenge: play one, win one, gather so many in one
   tdates: ['t', 2, 110, 30, 1e9, 10, 1.4], tdist: ['t', 2, 3600, 600, 1e9, 100, 1.4], tstunt: ['t', 3, 2500, 600, 1e9, 100, 1.4], tair: ['t', 3, 12, 2.5, 1e9, 1, 1.4], tvisit: ['t', 3, 8, 1.5, 1e9, 1, 1.4],
 };
 const CAT_W = { c: 3, d: 3, s: 4, e: 3, r: 1, t: 1.5 }, DEC = { air: 1, jump: 1, two: 1, twohold: 1, rair: 1 }; // how often each category is dealt; the kinds counted in tenths
 const RKIND = new Set(['regions', 'rdates', 'rdist', 'rdrift', 'rair']), slots = () => 3 + (save.lvl >= 4) + (save.lvl >= 8), swapCost = () => 10 + 5 * save.lvl;      // three missions at a time, a fourth from level 4, a fifth from level 8
 // A mission can also be dealt in the middle of a run, to take the place of one just finished. It then counts from that moment: kinds that add
 // up (ADD) start from what the run has already done, and the others are only dealt if the run is still under half way to their target.
-const ADD = new Set(['dates', 'cans', 'earn', 'gold', 'dist', 'boost', 'air', 'drift', 'donut', 'two', 'flip', 'spin', 'stunt', 'ramp', 'hoop', 'visit', 'reem', 'regions', 'rdates', 'rdist', 'rdrift', 'rair', 'fog']), NOT_LIVE = new Set(['rush', 'dash', 'race', 'medal', 'win']);
+const ADD = new Set(['dates', 'cans', 'earn', 'gold', 'dist', 'boost', 'air', 'drift', 'donut', 'two', 'flip', 'spin', 'stunt', 'ramp', 'hoop', 'visit', 'reem', 'regions', 'rdates', 'rdist', 'rdrift', 'rair', 'fog']), NOT_LIVE = new Set(['rush', 'dash', 'race', 'chgold', 'win']);
+save.missions = save.missions.filter(m => MK[m.t]); // a mission of a kind that is no more (the race medals) gives way to a new one
 function newMission(avoid, live) { // avoid: the kind being swapped away, which must not come straight back
   const L = save.lvl, act = save.missions.filter(m => !m.done), catN = c => act.filter(m => MK[m.t][0] === c).length, bad = live ? new Set(NOT_LIVE) : new Set();
   for (let tries = 0; ; tries++) { const m = dealMission(avoid, bad, L, act, catN); if (!live) return m;
@@ -1077,8 +1088,8 @@ function mRaw(m) { // how far a mission has got, counting the run in progress
     case 'summit': return run.seen.moreeb ? 1 : 0;
     case 'reem': return run.reem;
     case 'race': return run.done ? 1 : 0;
-    case 'win': return run.done && run.done.place === 1 ? 1 : 0; // first against the rivals
-    case 'medal': return run.done ? run.done.medal : 0;
+    case 'win': return run.done && run.done.place === 1 && !run.done.tie ? 1 : 0; // first in a challenge, outright
+    case 'chgold': return run.done ? run.done.sc : 0;
     case 'tdates': return m.p + (on ? run.dates : 0);
     case 'tdist': return m.p + (on ? run.dist / 8 : 0);
     case 'tstunt': return m.p + (on ? run.stunt : 0);
@@ -1095,12 +1106,12 @@ function checkMissions() {
     persist(); coinsUI(); misHud(true);
   }
   // a finished mission stays ticked on the screen for a moment, then a new one takes its place and counts from there
-  if (run.live && !run.race && st === 'play') for (let i = 0; i < save.missions.length; i++) { const m = save.missions[i]; if (m.done && run.t - m.at > 2.6) { save.missions[i] = newMission(m.t, true); save.missions[i].fresh = run.t; persist(); misHud(true); } }
+  if (run.live && !run.ch && st === 'play') for (let i = 0; i < save.missions.length; i++) { const m = save.missions[i]; if (m.done && run.t - m.at > 2.6) { save.missions[i] = newMission(m.t, true); save.missions[i].fresh = run.t; persist(); misHud(true); } }
 }
 // The three targets on the screen while driving: the first three missions, each with a bar that fills, a tick when it is done, then its replacement.
 let misKey = '';
 function misHud(force) {
-  const el = $('mis'); if (run.race) return; if (run.tut) { el.hidden = true; return; } // the targets wait while Baba is teaching
+  const el = $('mis'); if (run.ch) return; if (run.tut) { el.hidden = true; return; } // the targets wait while Baba is teaching
   const show3 = save.missions.slice(0, 3), key = show3.map(m => m.t + (m.done ? 'D' : '') + '|' + mVal(m, Math.min(m.n, mProg(m))) + '|' + m.n + (m.fresh && run.t - m.fresh < 2 ? 'F' : '')).join(';') + getLang();
   if (!force && key === misKey) return; misKey = key;
   while (el.children.length > show3.length) el.lastChild.remove();
@@ -1155,59 +1166,146 @@ function tutEnd(finished) { // finished, skipped, or the run ended under it
   if (st === 'play' || st === 'pause') misHud(true);
 }
 // races: drive through the places in order against the clock. The daily race changes every day.
-const RACES = [ // each is open once its level is reached and every place on it is in an area the car can get to
-  { id: 'camp', lvl: 1, pts: ['camp', 'well', 'camp'] }, { id: 'dunes', lvl: 1, pts: ['camp', 'h1', 'h0', 'camp'] }, { id: 'homeE', lvl: 2, pts: ['camp', 'h2', 'h5', 'well', 'camp'] }, { id: 'foot', lvl: 3, pts: ['well', 'h4', 'h1', 'camp'] }, // four races on the home sands, three of them round its big dunes
-  { id: 'oasis', lvl: 2, pts: ['camels', 'festival', 'oasis', 'farm'] },
-  { id: 'moreeb', lvl: 4, pts: ['gate', 'stands', 'fort'] }, { id: 'south', lvl: 5, pts: ['track', 'falcon', 'sabkha', 'roses'] },
-  { id: 'grand', lvl: 7, pts: ['camp', 'camels', 'track', 'gate', 'stands', 'fort', 'tower'] }, // the whole journey north, over both 'arqoubs
-  { id: 'climb', lvl: 3, pts: ['stands', 'moreeb'], tg: [26, 19, 14.5] }, // the hill climb: from the grandstand to the top of Tal Moreeb. Its medal times are set by hand.
-  { id: 'salt', lvl: 9, pts: ['sabkha', 'roses', 'falcon', 'sabkha'] }, { id: 'east', lvl: 11, pts: ['stands', 'fort', 'tower', 'stands'] }, { id: 'far', lvl: 12, pts: ['gate', 'farcamp', 'oryx', 'gate'] },
-];
-const raceOpen = rc => rc.pts.every(id => canReach(site(id)));
-function dailyRace() {
-  const d = dayKey(); let h = 7; for (const ch of d) h = Math.imul(h, 31) + ch.charCodeAt(0) | 0;
-  const r = rng(h), left = SITES.filter(q => canReach(q) && !q.hill), pts = [left.splice(r() * left.length | 0, 1)[0]]; // only places in reach; with just the camp and the well, there and back
-  if (left.length < 3) return { id: 'daily', key: 'daily:' + d, lvl: 1, pts: [pts[0].id, left[0].id, pts[0].id] };
-  while (pts.length < 4) { const a = pts[pts.length - 1]; left.sort((p, q) => Math.hypot(p.x - a.x, p.y - a.y) - Math.hypot(q.x - a.x, q.y - a.y)); pts.push(left.splice(r() * 3 | 0, 1)[0]); } // each leg goes to one of the three nearest places not yet used, so the race of the day is a tour of one part of the reserve, never three crossings of it
-  return { id: 'daily', key: 'daily:' + d, lvl: 1, pts: pts.map(q => q.id) };
+// ---------- the golden date challenge ----------
+// It took the place of the races. An arena of open sand is strewn thick with golden dates, and whoever has gathered the most when the
+// clock runs out (one minute or three) wins. Alone it is Abood against two drivers in the game, Salem and Hamad; online it is two or
+// three friends (online.js). Every car is solid: cars bump, push and block each other, the drivers in the game too.
+// The field is dealt from a seed, so every phone in an online room sees the same dates: CH_N of them at once, each placed from the seed,
+// its number and how many times it has been taken (g), so a date that is taken comes back somewhere else in the arena a moment later.
+const ARENAS = [{ id: 'home', x: -3000, y: 200, lvl: 1 }, { id: 'salt', x: 9900, y: -7000, lvl: 2 }, { id: 'palms', x: -10200, y: -7600, lvl: 5 }, { id: 'far', x: -7300, y: -20700, lvl: 9 }]; // open sand found by sampling the ground: home dunes, the flat salt, palms to weave through, and the far north
+const CH_R = 1300, CH_N = 70, CH_DUR = [60, 180], CAR_L = 20, CAR_W = 32, CH_BACK = 0.6; // a car's solid shape: a capsule, a line 2 CAR_L long along its heading with CAR_W round it, so about 104 by 64 like the body drawn
+const arenaOf = id => ARENAS.find(a => a.id === id) || ARENAS[0];
+const arenaOpen = a => save.lvl >= a.lvl && zoneAt(a.x, a.y) <= gateMax(); // its level reached, and a car that could drive to that area
+const CH_PAY = [[50, 25, 10], [140, 70, 30]]; // dirhams for first, second and third place, in one minute and in three; and 1 for each golden date
+// The two drivers in the game. They are not on rails: each drives its own car, picks which date to go for, slows for a tight turn and
+// for a climb, steers round palms and tents, backs out when it is stuck, and is pushed about by every other car. Salem is easy-going;
+// Hamad is quicker, thinks faster, and leaves alone a date the player is closer to.
+const BOTS = [{ truck: 'pickup', col: 'teal', top: 150, acc: 240, turn: 2.1, react: 1.7, noise: 950, lag: 0.9, smart: 0 }, { truck: 'buggy', col: 'yellow', top: 190, acc: 300, turn: 2.4, react: 1.2, noise: 650, lag: 0.55, smart: 1 }]; // measured with an autopilot: a greedy driver gathers 50 to 70 a minute and a casual one 30 to 50; Salem gets about 28, Hamad about 40
+const chStartAt = (a, slot) => ({ x: a.x + [0, -115, 115][slot % 3], y: a.y + 60 + (slot > 2 ? 110 : 0), ang: -Math.PI / 2 }); // three abreast on the line, facing north
+function chSpot(d) { // where date d lies in its g'th life: open sand inside the arena, clear of anything standing, and of the start line at first
+  const ch = run.ch, a = ch.arena, r = rng((ch.seed ^ Math.imul(d.i + 1, 0x9E3779B1) ^ Math.imul(d.g + 7, 0x85EBCA6B)) | 0);
+  for (let k = 0; ; k++) { const dd = CH_R * 0.93 * Math.sqrt(r()), an = r() * TAU, x = Math.round(a.x + Math.cos(an) * dd), y = Math.round(a.y + Math.sin(an) * dd); // rounded, so two phones never disagree over a last digit
+    if (k < 12 && ((d.g === 0 && Math.abs(x - a.x) < 230 && Math.abs(y - a.y - 60) < 120) || PROPS.some(p => p.rad && Math.abs(p.x - x) < 220 && Math.abs(p.y - y) < 220 && Math.hypot(p.x - x, p.y - p.rad * 0.35 - y) < p.rad + 34))) continue;
+    d.x = x; d.y = y; return; } }
+function chStart(cfg) { // cfg: arena, dur, seed; online also ro (the players) and me (my id)
+  const a = arenaOf(cfg.arena), dur = CH_DUR.includes(cfg.dur) ? cfg.dur : 60, ch = run.ch = { arena: a, dur, left: dur, seed: (cfg.seed >>> 0) || 1, online: !!cfg.ro, host: !!cfg.host, dates: [], riv: [], sc: 0, pend: 0, over: false, wait: 0, beep: 0, fenceT: 0, boardT: 0, bumps: 0 };
+  for (let i = 0; i < CH_N; i++) { const d = { i, g: 0, x: 0, y: 0, off: false, pend: false, back: 0 }; chSpot(d); ch.dates.push(d); }
+  let mine = 1; // alone, Abood starts in the middle with a driver on each side
+  if (ch.online) { const me = cfg.ro.find(p => p.pid === cfg.me); mine = me ? me.slot : 0; for (const p of cfg.ro) if (p.pid !== cfg.me) ch.riv.push(Object.assign(rival(chStartAt(a, p.slot)), { peer: true, pid: p.pid, name: p.name || T('abood'), truck: p.truck, col: p.col, slot: p.slot })); }
+  else BOTS.forEach((b, i) => ch.riv.push(Object.assign(rival(chStartAt(a, i * 2)), { bot: b, pid: 'bot' + i, name: T('rivals')[i], truck: b.truck, col: b.col })));
+  const s = chStartAt(a, mine); Object.assign(car, { x: s.x, y: s.y, sx: s.x, sy: s.y, ang: s.ang, z: H(s.x, s.y) });
 }
-// Rivals. A race is first driven alone, for practice and a medal. A medal opens the same race against three others, who are not other
-// players but drivers in the game: one who is easy to beat, one who makes a race of it, one who is hard. They keep to the route at a
-// steady pace for the ground, slower up a great dune as the player is, and finish in k times the gold time.
-const RACE_PAY = [0, 60, 30, 12, 0]; // what a place against the rivals pays, first to fourth, times the length of the race
-const RIVALS = [{ truck: 'pickup', col: 'teal', k: 1.5, lane: -70 }, { truck: 'buggy', col: 'yellow', k: 1.2, lane: 70 }, { truck: 'monster', col: 'black', k: 1.03, lane: 140 }];
-function routeTable(rc, sx, sy) { // the route as a string of points from the starting line, each with how far along it is, counted as the pace counts it
-  const out = [{ x: sx, y: sy, e: 0 }]; let e = 0, px = sx, py = sy;
-  for (let i = 1; i < rc.pts.length; i++) { const b = site(rc.pts[i]), ax = px, ay = py, len = Math.hypot(b.x - ax, b.y - ay); for (let k = 1; k <= 24; k++) { const x = ax + (b.x - ax) * k / 24, y = ay + (b.y - ay) * k / 24; region(x, y); ridgeT(x, y); let inv = 0; if (WH[0] + WH[1] > 60) inv = 2.4; else for (let r = 0; r < 6; r++) inv += RW[r] / G_PACE[r]; e += len / 24 * inv; out.push({ x, y, e }); } px = b.x; py = b.y; }
-  return out; }
-// (rv.gold is the gold time less most of the allowance for turning at each place, which the rivals do not need: they hold their line.)
-function rivalAt(rv, i) { // where rival i is now: x, y, heading, and how far along
-  const tb = rv.tab, E = tb[tb.length - 1].e, e = clamp((run.rt - 0.5 - i * 0.25) / (RIVALS[i].k * rv.gold - 1.5), 0, 1) * E; let j = rv.at[i]; while (j < tb.length - 2 && tb[j + 1].e < e) j++; rv.at[i] = j;
-  const a = tb[j], b = tb[j + 1], f = clamp((e - a.e) / Math.max(1, b.e - a.e), 0, 1), an = Math.atan2(b.y - a.y, b.x - a.x), ln = RIVALS[i].lane * Math.min(1, 0.3 + e / 900);
-  return { x: a.x + (b.x - a.x) * f - Math.sin(an) * ln, y: a.y + (b.y - a.y) * f + Math.cos(an) * ln, an, e, done: e >= E }; }
-function playerE() { // how far along the route the player is, counted the same way
-  const rv = run.rv, tb = rv.tab, j0 = (run.ri - 1) * 24, a = tb[j0], b = tb[Math.min(tb.length - 1, j0 + 24)], dx = b.x - a.x, dy = b.y - a.y, f = clamp(((car.x - a.x) * dx + (car.y - a.y) * dy) / Math.max(1, dx * dx + dy * dy), 0, 1); return a.e + (b.e - a.e) * f; }
-const raceKey = rc => rc.key || rc.id, reach = s => s.hill ? 130 : s.r + 50;
-function raceLen(rc) { let L = 0; for (let i = 1; i < rc.pts.length; i++) { const a = site(rc.pts[i - 1]), b = site(rc.pts[i]); L += Math.hypot(a.x - b.x, a.y - b.y); } return L; }
-// How fast each region's ground lets a car go, against 1 for the home sands (measured with a car driven straight): a race is timed for the ground it crosses.
-const G_PACE = [1, 1.3, 0.95, 0.86, 1.1, 0.97];
-function raceEff(rc) { let L = 0; for (let i = 1; i < rc.pts.length; i++) { const a = site(rc.pts[i - 1]), b = site(rc.pts[i]); let inv = 0; for (let k = 0; k < 24; k++) { const x = a.x + (b.x - a.x) * (k + 0.5) / 24, y = a.y + (b.y - a.y) * (k + 0.5) / 24; region(x, y); ridgeT(x, y); if (WH[0] + WH[1] > 60) inv += 2.4; else for (let r = 0; r < 6; r++) inv += RW[r] / G_PACE[r]; } L += Math.hypot(a.x - b.x, a.y - b.y) * inv / 24; } return L; } // an 'arqoub on the way counts for well over twice its length
-const raceTargets = rc => { if (rc.tg) return rc.tg; const L = raceEff(rc) / [1, 1.3, 1.5, 1.5][Math.max(...rc.pts.map(id => site(id).zone))], k = 3 + rc.pts.length; return [L / 160 + k, L / 220 + k, L / 285 + k]; }; // bronze, silver, gold, in seconds: a pace over the route's ground, plus time to get going and to turn at each place. A clean straight drive in the first car, with nothing upgraded, holds about 330 on the home sands. A race in the second or third area is run in a car with the engine those areas ask for, which is faster, so its pace is set higher.
-const GH_KEY = 'abood-liwa-ghost5'; let ghosts = {}; // 5: ghosts driven on the reserve as it is now
-try { ghosts = JSON.parse(localStorage.getItem(GH_KEY) || '{}') || {}; } catch (e) {}
-function finishRace() {
-  const rc = run.race, key = raceKey(rc), tg = raceTargets(rc), tm = run.rt, k = Math.max(1, Math.round(raceLen(rc) / 8000));
-  if (run.rv) { // against the rivals: what counts is the place. A better place than ever before pays for each step up.
-    let place = 1; for (let i = 0; i < RIVALS.length; i++) if (rivalAt(run.rv, i).done) place++;
-    const had = save.wins[key] || 5; let gain = RACE_PAY[place] * k; for (let p = had - 1; p >= place; p--) gain += [0, 150, 80, 40, 0][p] * k; if (place < had) save.wins[key] = place; // prize money for the place, every time; and a bonus for each step better than ever before
-    save.coins += gain; run.done = { tm, medal: [0, 3, 2, 1, 0][place], gain, best: save.times[key] || tm, isBest: false, place }; addXP(40 + (4 - place) * 25); endRun(false); return; }
-  const medal = tm <= tg[2] ? 3 : tm <= tg[1] ? 2 : tm <= tg[0] ? 1 : 0, had = save.medals[key] || 0;
-  let gain = 0; for (let i = had + 1; i <= medal; i++) gain += [0, 30, 60, 120][i] * k;
-  if (medal > had) save.medals[key] = medal;
-  const best = save.times[key], isBest = !best || tm < best;
-  if (isBest) { save.times[key] = tm; ghosts[key] = run.rec; try { localStorage.setItem(GH_KEY, JSON.stringify(ghosts)); } catch (e) {} } // your best run becomes the ghost to beat
-  save.coins += gain; run.done = { tm, medal, gain, best: isBest ? tm : best, isBest }; addXP(40 + medal * 20); endRun(false);
+function rival(s) { return { x: s.x, y: s.y, ang: s.ang, vx: 0, vy: 0, z: H(s.x, s.y), pit: 0, rol: 0, spin: 0, steer: 0, speed: 0, lift: 0, sc: 0, tgt: null, think: 0, rev: 0, stuck: 0, lag: 0, gone: false, vis: true }; }
+const chMine = () => run.ch.sc + run.ch.pend, meName = () => run.ch && run.ch.online ? O.myRaceName() : T('abood');
+function chScores() { const o = { [O.myPid()]: run.ch.sc }; for (const p of run.ch.riv) o[p.pid] = p.sc; return o; }
+function chScoresIn(sc) { const ch = run.ch, me = O.myPid(); if (typeof sc[me] === 'number') ch.sc = sc[me]; for (const p of ch.riv) if (typeof sc[p.pid] === 'number') p.sc = sc[p.pid]; }
+function chFx(d, mine) { // a golden date taken: loud and bright for your own, a glint for someone else's
+  if (mine) { play('date', 1.5 + (chMine() % 6) * 0.05); play('power', 1.7, 0.6); buzz(25); float(d.x, d.y - 44, '+1', '#ffe07a'); spark(d.x, d.y - 10, 14); ring(d.x, d.y, '#ffe07a'); }
+  else if (Math.abs(d.x - camx) < 900 && Math.abs(d.y - camy) < 600) { spark(d.x, d.y - 10, 7); play('date', 0.8, 0.35); } }
+function chTake(d, p) { // p: the rival who drove over it, or nothing for Abood
+  const ch = run.ch; if (d.off || ch.over) return;
+  if (ch.online && !ch.host) { if (p) return; d.off = true; d.pend = true; d.pt = 0; ch.pend++; chFx(d, true); O.claim(d.i, d.g); return; } // a guest asks the host, who decides who was first
+  chGive(d, p || null);
 }
+function chGive(d, p) { // the date is p's (or Abood's): count it and send it on to its next place
+  const ch = run.ch; if (p) p.sc++; else ch.sc++;
+  chFx(d, !p); d.g++; chSpot(d); d.off = true; d.back = CH_BACK;
+  if (ch.online && ch.host) O.award(d.i, d.g, p ? p.pid : O.myPid(), chScores());
+}
+function botDrive(b, dt) {
+  const ch = run.ch, a = ch.arena, B = b.bot, cs = Math.cos(b.ang), sn = Math.sin(b.ang);
+  if ((b.think -= dt) <= 0 || !b.tgt || b.tgt.off) { // which date to go for: near, not too far round, the one already chosen a little more, and some doubt
+    b.think = B.react * (0.6 + Math.random() * 0.8); let best = null, bs = 1e18;
+    for (const d of ch.dates) { if (d.off) continue; const dx = d.x - b.x, dy = d.y - b.y; if (Math.abs(dx) > 1500 || Math.abs(dy) > 1500) continue; const dd = Math.hypot(dx, dy);
+      let s = dd + Math.abs(wrap(Math.atan2(dy, dx) - b.ang)) * 170 + Math.random() * B.noise - (d === b.tgt ? 140 : 0);
+      if (B.smart && Math.hypot(d.x - car.x, d.y - car.y) < dd * 0.7) s += 280; for (const q of ch.riv) if (q !== b && q.tgt === d) s += 200; if (s < bs) { bs = s; best = d; } }
+    b.tgt = best; }
+  let want = b.tgt ? Math.atan2(b.tgt.y - b.y, b.tgt.x - b.x) : Math.atan2(a.y - b.y, a.x - b.x);
+  for (const p of PROPS) { if (!p.rad || Math.abs(p.x - b.x) > 260 || Math.abs(p.y - b.y) > 260) continue; // something standing just ahead: steer round it
+    const px = p.x - b.x, py = p.y - p.rad * 0.35 - b.y, f = px * cs + py * sn, l = -px * sn + py * cs; if (f > 0 && f < 230 && Math.abs(l) < p.rad + 48) want = b.ang + (l > 0 ? -1.1 : 1.1); }
+  const e = 4, gx = (H(b.x + e, b.y) - H(b.x - e, b.y)) / (2 * e), gy = (H(b.x, b.y + e) - H(b.x, b.y - e)) / (2 * e), up = gx * cs + gy * sn, da = wrap(want - b.ang), sp = Math.hypot(b.vx, b.vy);
+  let vmax = B.top * (1 - 0.5 * Math.min(1, Math.abs(da) / 1.5)) * clamp(1 - up * 0.8, 0.5, 1.15); // slower round a tight turn and up a slope, a little faster down one
+  if (b.tgt && Math.abs(da) > 0.9 && Math.hypot(b.tgt.x - b.x, b.tgt.y - b.y) < 160) vmax *= 0.55; // a date close by and well round: slow down to make the turn
+  if (b.lag > 0) { b.lag -= dt; vmax *= 0.4; } // just took one: a look round before the next
+  if (b.rev > 0) { b.rev -= dt; vmax = -150; } // stuck against something: back out
+  b.steer += (clamp(da * 2, -1, 1) * (b.rev > 0 ? -1 : 1) - b.steer) * Math.min(1, dt * 8);
+  b.ang = wrap(b.ang + clamp(da * 2.5, -1, 1) * B.turn * dt * clamp(sp / 110, 0.25, 1));
+  const vf = b.vx * cs + b.vy * sn, vl = -b.vx * sn + b.vy * cs, nf = vf + clamp(vmax - vf, -520 * dt, B.acc * dt), nl = vl * Math.max(0, 1 - 5 * dt); // the tyres take the sideways slide out, as the player's do
+  b.vx = cs * nf - sn * nl; b.vy = sn * nf + cs * nl; b.x += b.vx * dt; b.y += b.vy * dt;
+  if (sp < 25 && !(b.rev > 0) && run.t > 1) { if ((b.stuck += dt) > 1.1) { b.stuck = 0; b.rev = 0.9; } } else b.stuck = 0;
+  for (const p of PROPS) if (p.rad && Math.abs(p.x - b.x) < 140 && Math.abs(p.y - b.y) < 140) { const dx = b.x - p.x, dy = b.y - (p.y - p.rad * 0.35), rr = p.rad + 27, d2 = dx * dx + dy * dy; if (d2 >= rr * rr) continue;
+    const dd = Math.sqrt(d2) || 1, nx = dx / dd, ny = dy / dd, vn = b.vx * nx + b.vy * ny; b.x += nx * (rr - dd); b.y += ny * (rr - dd); if (vn < 0) { b.vx -= nx * vn * 1.3; b.vy -= ny * vn * 1.3; } }
+  const kt = Math.min(1, dt * 9); b.z = H(b.x, b.y); b.pit += (Math.atan(up) - b.pit) * kt; b.rol += (Math.atan(gy * cs - gx * sn) - b.rol) * kt; b.speed = nf; b.spin += nf / (12.5 * CS) * dt;
+  if (Math.abs(nf) > 160 && Math.random() < dt * 14 && Math.abs(b.x - camx) < 900 && Math.abs(b.y - camy) < 600) puff(b.x - cs * 30, b.y - sn * 30, -cs * 50, -sn * 50, 1, false);
+  for (const d of ch.dates) if (!d.off && (d.x - b.x) ** 2 + (d.y - b.y) ** 2 < 4400) { chTake(d, b); b.lag = B.lag; }
+}
+function peerPose(p, dt) { // a friend's car, where their phone last said it was (online.js keeps it a moment behind and smooth)
+  const s = O.peerAt(p.pid); p.vis = !!s; if (!s) return;
+  p.x = +s.x || 0; p.y = +s.y || 0; p.ang = +s.a || 0; p.vx = +s.vx || 0; p.vy = +s.vy || 0; p.lift = clamp(+s.l || 0, 0, 400); p.pit = +s.p || 0; p.rol = +s.r || 0; p.speed = +s.sp || 0; p.steer = +s.st || 0; p.z = H(p.x, p.y) + p.lift; p.spin += p.speed / (12.5 * CS) * dt;
+}
+// Cars are solid. Each is a capsule the size of its body, turned with it, so they meet nose to door as they look. Each pair that touches
+// is pushed apart and bounces: Abood and the drivers in the game share the push; a friend's car is moved by their own phone, so here it is
+// as solid as a wall that moves, and Abood takes all of the bounce (their phone does the same with Abood's car).
+function capsGap(A, B) { // the closest points of the two cars' centre lines: [x on A, y on A, x on B, y on B]
+  const ax = A.x - Math.cos(A.ang) * CAR_L, ay = A.y - Math.sin(A.ang) * CAR_L, ux = Math.cos(A.ang) * 2 * CAR_L, uy = Math.sin(A.ang) * 2 * CAR_L;
+  const bx = B.x - Math.cos(B.ang) * CAR_L, by = B.y - Math.sin(B.ang) * CAR_L, vx = Math.cos(B.ang) * 2 * CAR_L, vy = Math.sin(B.ang) * 2 * CAR_L;
+  const rx = ax - bx, ry = ay - by, aa = ux * ux + uy * uy, ee = vx * vx + vy * vy, ff = vx * rx + vy * ry, cc = ux * rx + uy * ry, bb = ux * vx + uy * vy, den = aa * ee - bb * bb;
+  let s = den > 1e-6 ? clamp((bb * ff - cc * ee) / den, 0, 1) : 0, t = (bb * s + ff) / ee;
+  if (t < 0) { t = 0; s = clamp(-cc / aa, 0, 1); } else if (t > 1) { t = 1; s = clamp((bb - cc) / aa, 0, 1); }
+  return [ax + ux * s, ay + uy * s, bx + vx * t, by + vy * t];
+}
+function chCollide() {
+  const ch = run.ch, me = { x: car.x, y: car.y, vx: car.vx, vy: car.vy, ang: car.ang, me: true, lift: car.z - H(car.x, car.y) }, all = [me];
+  for (const p of ch.riv) if (!p.gone && p.vis) all.push(p);
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const A = all[i], B = all[j]; if (Math.abs(B.x - A.x) > 110 || Math.abs(B.y - A.y) > 110) continue;
+    if ((A.lift || 0) > 45 || (B.lift || 0) > 45) continue; // one is flying over the other
+    const ia = A.peer ? 0 : 1, ib = B.peer ? 0 : 1; if (!ia && !ib) continue;
+    const q = capsGap(A, B), dx = q[2] - q[0], dy = q[3] - q[1], d2 = dx * dx + dy * dy; if (d2 >= 4 * CAR_W * CAR_W) continue;
+    const d = Math.sqrt(d2), nx = d > 0.01 ? dx / d : Math.cos(A.ang + Math.PI / 2), ny = d > 0.01 ? dy / d : Math.sin(A.ang + Math.PI / 2), pen = 2 * CAR_W - d, k = pen / (ia + ib);
+    A.x -= nx * k * ia; A.y -= ny * k * ia; B.x += nx * k * ib; B.y += ny * k * ib;
+    const vr = (B.vx - A.vx) * nx + (B.vy - A.vy) * ny; if (vr >= 0) continue;
+    const jj = -1.35 * vr / (ia + ib); A.vx -= nx * jj * ia; A.vy -= ny * jj * ia; B.vx += nx * jj * ib; B.vy += ny * jj * ib;
+    const hx = (q[0] + q[2]) / 2, hy = (q[1] + q[3]) / 2; // where they met
+    if (vr < -110 && (A.me || B.me) && hitT <= 0) { play('hit', 1.1); shake = 7; hitT = 0.35; buzz(45); puff(hx, hy, 0, 0, 6, true); ch.bumps++; }
+    else if (vr < -110) puff(hx, hy, 0, 0, 4, false);
+  }
+  car.x = me.x; car.y = me.y; car.vx = me.vx; car.vy = me.vy;
+}
+function chFence(o, dt, mine) { // the edge of the arena: the sand there turns a car back in
+  const a = run.ch.arena, dx = o.x - a.x, dy = o.y - a.y, d = Math.hypot(dx, dy); if (d < CH_R) return;
+  const nx = dx / d, ny = dy / d, vn = o.vx * nx + o.vy * ny; if (vn > 0) { o.vx -= nx * vn * Math.min(1, dt * 6); o.vy -= ny * vn * Math.min(1, dt * 6); } o.vx -= nx * 420 * dt; o.vy -= ny * 420 * dt;
+  if (d > CH_R + 120) { o.x = a.x + nx * (CH_R + 120); o.y = a.y + ny * (CH_R + 120); }
+  if (mine && run.ch.fenceT <= 0) { run.ch.fenceT = 5; note(T('chFence'), 'baba', 2.4); }
+}
+function chTick(dt) { // every frame of a challenge, after the car has moved
+  const ch = run.ch; ch.fenceT -= dt;
+  // a claim lost in a dropped connection is asked again each second; after 4 s unanswered the date comes back
+  if (ch.online && !ch.host && ch.pend) for (const d of ch.dates) { if (!d.pend) continue; const t0 = d.pt; d.pt += dt; if (d.pt > 4) { d.pend = false; d.off = false; ch.pend = Math.max(0, ch.pend - 1); } else if (Math.floor(d.pt) > Math.floor(t0)) O.claim(d.i, d.g); }
+  for (const d of ch.dates) if (d.back > 0 && (d.back -= dt) <= 0) { d.back = 0; if (!d.pend) d.off = false; }
+  for (const p of ch.riv) if (p.gone) continue; else if (p.bot) { if (!ch.over) botDrive(p, dt); else { p.vx *= 0.94; p.vy *= 0.94; p.x += p.vx * dt; p.y += p.vy * dt; } } else peerPose(p, dt);
+  chCollide(); chFence(car, dt, true); for (const p of ch.riv) if (p.bot) chFence(p, dt);
+  if (ch.over) { if (ch.online && !ch.host && (ch.wait -= dt) <= 0) chFinish(); return; } // a guest waits for the host's last word, but not for ever
+  if (!car.air || car.z - H(car.x, car.y) < 60) { const r2 = PH.pick + 1200; for (const d of ch.dates) if (!d.off && (d.x - car.x) ** 2 + (d.y - car.y) ** 2 < r2) chTake(d); } // the date basket upgrade reaches further here too
+  ch.left -= dt; const s = Math.ceil(ch.left);
+  if (s <= 10 && s > 0 && s !== ch.beep) { ch.beep = s; play('tek', 1.4, 1.4); if (s === 10) note(T('chLast'), 'baba', 2); }
+  if (ch.left <= 0) { ch.left = 0; ch.over = true;
+    if (!ch.online || ch.host) { chFinish(); return; }
+    ch.wait = 6; note(T('chWait'), 'big', 6); play('zone'); } // a guest: time is up here, the host has the final count
+}
+// The end of a challenge: places by golden dates, prize money for the place, and the best score kept for each arena and time.
+function chFinish() {
+  const ch = run.ch; if (!ch || run.done) return; ch.over = true;
+  const me = { name: meName(), sc: chMine(), me: true, col: save.color }, stand = [me, ...ch.riv.map(p => ({ name: p.name, sc: p.sc, col: p.col, gone: p.gone }))].sort((a, b) => b.sc - a.sc || (a.me ? -1 : b.me ? 1 : 0));
+  const place = 1 + stand.filter(q => q.sc > me.sc).length, tie = stand.some(q => !q.me && q.sc === me.sc), di = ch.dur === 180 ? 1 : 0, key = ch.arena.id + ':' + ch.dur;
+  const gain = me.sc + (CH_PAY[di][place - 1] || 0) * (tie && place === 1 ? 0.6 : 1) | 0, isBest = me.sc > (save.chBest[key] || 0);
+  if (isBest) save.chBest[key] = me.sc; if (place === 1 && !tie) save.chWins++;
+  if (ch.online && ch.host) O.end(chScores()); // the host's count is the one that stands
+  save.coins += gain; run.done = { place, tie, sc: me.sc, gain, isBest, stand, online: ch.online }; addXP(30 + me.sc * 2 + (place === 1 ? 40 : 0)); endRun(false);
+}
+function chBoard() { // the standings on the strip at the top: leader first
+  const ch = run.ch, rows = [{ n: meName(), s: chMine(), me: 1 }, ...ch.riv.filter(p => !p.gone).map(p => ({ n: p.name, s: p.sc }))].sort((a, b) => b.s - a.s || b.me - (a.me || 0));
+  const mi = $('mis'); mi.textContent = rows.map(r => r.n + ' ' + r.s).join('  ·  '); }
 
 // ---------- driving ----------
 // ---------- stunts ----------
@@ -1233,7 +1331,7 @@ function startRoll(dx, dy) { // the car goes over and tumbles in the direction (
   endDrift(); car.twoT = 0;
   const m = Math.hypot(dx, dy) || 1; car.roll = 1; car.rollT = 0; car.rdx = dx / m; car.rdy = dy / m; car.rside = car.rdy * Math.cos(car.ang) - car.rdx * Math.sin(car.ang) < 0 ? -1 : 1; car.air = false; car.tip = 0; car.fp = car.fy = 0;
   if (run.chain > 1) float(car.x, car.y - 85, T('comboLost'), '#ffd9d0'); run.chain = 0;
-  run.rolls++; run.nr = 0; if (!run.race && !run.tut) run.fuel -= 4; shake = 12; buzz(120); play('smash'); puff(car.x, car.y, 0, 0, 14, true); puff(car.x, car.y, 0, 0, 8, false, 1); spark(car.x, car.y - 20, 8, 3); ring(car.x, car.y, '#ffd9d0', 24);
+  run.rolls++; run.nr = 0; if (!run.ch && !run.tut) run.fuel -= 4; shake = 12; buzz(120); play('smash'); puff(car.x, car.y, 0, 0, 14, true); puff(car.x, car.y, 0, 0, 8, false, 1); spark(car.x, car.y - 20, 8, 3); ring(car.x, car.y, '#ffd9d0', 24);
   float(car.x, car.y - 40, T('rolled'), '#ffd9d0'); note(pick(T('baba')), 'baba', 2.6);
 }
 function rescue() { // move a trapped car to the nearest open, fairly level sand, looking behind it first
@@ -1273,7 +1371,7 @@ function update(dt) {
   // This is done to the car's motion towards the far side, on the ground or in the air, so no run-up or jump gets over.
   lockAt(car.x, car.y); const lockB = LK.b, lockNx = LK.nx, lockNy = LK.ny;
   if (LK.k) { const v = car.vx * lockNx + car.vy * lockNy; if (v > 0) { const k = Math.min(1, (LK.hard ? 16 : 5 * lockB) * dt); car.vx -= lockNx * v * k; car.vy -= lockNy * v * k; } if (LK.hard) { car.vx -= lockNx * 260 * dt; car.vy -= lockNy * 260 * dt; }
-    if (lockB > 0.45 && wallT <= 0 && !run.race) { wallT = 8; note(T('wall', T('need')[LK.k - 1]), 'baba', 4); play('lose', 1.3, 0.5); } }
+    if (lockB > 0.45 && wallT <= 0 && !run.ch) { wallT = 8; note(T('wall', T('need')[LK.k - 1]), 'baba', 4); play('lose', 1.3, 0.5); } }
   wallT -= dt;
   // An 'arqoub the car is ready for is still a long climb: the sand lets it go up the face only so fast. A stronger engine than the
   // 'arqoub asks for climbs faster, and so does a turbo that is on. upX, upY: the way up; upCap: the climbing speed, 0 away from any such face.
@@ -1283,7 +1381,7 @@ function update(dt) {
   // top and comes down tumbling. With an engine stronger than the dune needs, or the turbo on, that means lifting off before the top.
   if (car.crash > 0 && (car.crash -= dt) <= 0) car.crash = 0;
   if (!LK.k) { ridgeT(car.x, car.y); for (let k = 0; k < 2; k++) { const tn = WT[k], tp = car.wt[k]; car.wt[k] = tn; if (tp === 9 || tn === 9 || tp >= 0 || tn < 0 || car.roll || run.t < run.crestT) continue;
-      run.crestT = run.t + 4; const v = Math.hypot(car.vx, car.vy); if (v > CREST_V) { car.crash = 4; if (!run.race) note(T('crestFast'), 'baba', 3.4); } else { stunt(70, T('crestOk')); run.crests++; } } }
+      run.crestT = run.t + 4; const v = Math.hypot(car.vx, car.vy); if (v > CREST_V) { car.crash = 4; if (!run.ch) note(T('crestFast'), 'baba', 3.4); } else { stunt(70, T('crestOk')); run.crests++; } } }
   if (!LK.k) { ridgeT(car.x, car.y); const t1 = WT[0], t2 = WT[1], on = t => t !== 9 && t > -0.95 && t < 0.95 && (t > 0.04 || t < 0), k = on(t2) ? 2 : on(t1) ? 1 : 0;
     if (k) { upY = (k === 2 ? t2 : t1) < 0 ? -1 : 1; upCap = 125 + 45 * (save.up.engine - GATES[k].engine) + 22 * PH.gear; }
     else { const dx = MRB.x - car.x, dy = MRB.y - car.y, dm = Math.hypot(dx, dy); if (dm < 3100 && dm > 90) { upX = dx / dm; upY = dy / dm; upCap = 125 + 22 * PH.gear; } } }
@@ -1426,38 +1524,36 @@ function update(dt) {
       if (Math.abs(o.x - car.x) < 700 && Math.abs(o.y - car.y) < 520 && Math.random() < dt * 9) puff(o.x, o.y + (o.dir < 0 ? 34 : -34), 0, o.dir < 0 ? 70 : -40, 1, true, 1); }
     if (Math.abs(o.x - car.x) < 80 && Math.abs(o.y - car.y) < 80) bump(o, 0); }
   // pick-ups
-  for (const o of DATES) if (!o.off) { const dx = o.x - car.x, dy = o.y - car.y; if (dx * dx + dy * dy < PH.pick) { o.off = true; run.dates++; if (run.t < 60) run.d60++; if (regAt(o.x, o.y) === 5) run.rDates++; play('date', 1 + (run.dates % 8) * 0.06); if (dx * dx + dy * dy > 2500 && flyers.length < 40) flyers.push({ x: o.x, y: o.y, life: 1 }); else spark(o.x, o.y - 6, 3); } } // a date picked up from a distance flies into the basket
-  for (const o of GOLD) if (!o.off) { const dx = o.x - car.x, dy = o.y - car.y; if (dx * dx + dy * dy < PH.pick + 1200) { o.off = true; run.dates += 10; run.gold++; play('power', 1.6); buzz(30); float(o.x, o.y - 44, T('goldPlus'), '#ffe07a'); spark(o.x, o.y - 10, 16); ring(o.x, o.y, '#ffe07a'); } }
+  if (!run.ch) for (const o of DATES) if (!o.off) { const dx = o.x - car.x, dy = o.y - car.y; if (dx * dx + dy * dy < PH.pick) { o.off = true; run.dates++; if (run.t < 60) run.d60++; if (regAt(o.x, o.y) === 5) run.rDates++; play('date', 1 + (run.dates % 8) * 0.06); if (dx * dx + dy * dy > 2500 && flyers.length < 40) flyers.push({ x: o.x, y: o.y, life: 1 }); else spark(o.x, o.y - 6, 3); } } // a date picked up from a distance flies into the basket
+  if (!run.ch) for (const o of GOLD) if (!o.off) { const dx = o.x - car.x, dy = o.y - car.y; if (dx * dx + dy * dy < PH.pick + 1200) { o.off = true; run.dates += 10; run.gold++; play('power', 1.6); buzz(30); float(o.x, o.y - 44, T('goldPlus'), '#ffe07a'); spark(o.x, o.y - 10, 16); ring(o.x, o.y, '#ffe07a'); } }
   for (const o of PADS) { o.cd -= dt; if (o.cd > 0 || car.air || car.roll) continue; const dx = o.x - car.x, dy = o.y - car.y; // a boost strip: a shove the way its arrows point
     if (dx * dx + dy * dy < 2600) { o.cd = 2; car.vx += o.cs * 240; car.vy += o.sn * 240; car.boostT = 1.4; run.boosts++; play('power', 1.4, 0.8); buzz(25); float(car.x, car.y - 100, T('st_boost'), '#bff0c0'); ring(o.x, o.y, '#bff0c0', 30); } }
   if (car.air) for (const o of HOOPS) if (!o.off) { const dx = car.x - o.x, dy = car.y - o.y; if (dx > 70 || dx < -70 || dy > 70 || dy < -70) continue; // a hoop: flown through, off a ramp
     if (Math.abs(dx * o.cs + dy * o.sn) < 30 && Math.abs(dy * o.cs - dx * o.sn) < 52 && car.z - h0 > 12) { o.off = true; run.hoops++; stunt(120, T('st_hoop')); play('zone', 1.5); buzz(30); spark(o.x, o.y - 84, 18); } }
-  for (const o of CANS) if (!o.off) { const dx = o.x - car.x, dy = o.y - car.y; if (dx * dx + dy * dy < 2200) { o.off = true; run.cans++; run.fuel = Math.min(run.max, run.fuel + 26); run.low = false; play('power'); float(o.x, o.y - 30, T('canPlus'), '#bff0c0'); } }
+  if (!run.ch) for (const o of CANS) if (!o.off) { const dx = o.x - car.x, dy = o.y - car.y; if (dx * dx + dy * dy < 2200) { o.off = true; run.cans++; run.fuel = Math.min(run.max, run.fuel + 26); run.low = false; play('power'); float(o.x, o.y - 30, T('canPlus'), '#bff0c0'); } }
   let cur = '';
-  for (const s of SITES) { const dx = s.x - car.x, dy = s.y - car.y, rr = reach(s); if (dx * dx + dy * dy >= rr * rr) continue; cur = s.id;
+  // in a challenge no places are found: the car was carried to the arena
+  for (const s of run.ch ? [] : SITES) { const dx = s.x - car.x, dy = s.y - car.y, rr = reach(s); if (dx * dx + dy * dy >= rr * rr) continue; cur = s.id;
     if (!run.seen[s.id]) { run.seen[s.id] = 1; run.seenT[s.id] = run.t; if (!save.cards.includes(s.id)) { save.cards.push(s.id); save.coins += s.coins; run.cards.push(s.id); addXP(30); persist(); coinsUI(); play('zone'); note(T('found', T('s_' + s.id), s.coins), 'card', 3.2); } } }
   if (cur !== run.cur) { run.cur = cur; if (cur) { run.vis.push(cur); if (run.vis.length > 60) run.vis.shift(); } } // the order places were entered, for delivery missions
   // The two camps and the old well each put 40% of a tank back, once a run. They wait until there is room for all of it, so driving past with fuel to spare does not use one up.
-  if (REST[cur] && !run.rest[cur] && !run.race && !run.tut && run.fuel < run.max * 0.6) { run.rest[cur] = 1; run.fuel += run.max * 0.4; run.low = false; play('power', 0.9); buzz(30); float(car.x, car.y - 110, T('canPlus'), '#bff0c0'); note(T('rest', T('s_' + cur)), 'baba', 3); }
+  if (REST[cur] && !run.rest[cur] && !run.ch && !run.tut && run.fuel < run.max * 0.6) { run.rest[cur] = 1; run.fuel += run.max * 0.4; run.low = false; play('power', 0.9); buzz(30); float(car.x, car.y - 110, T('canPlus'), '#bff0c0'); note(T('rest', T('s_' + cur)), 'baba', 3); }
   run.mt -= dt; if (run.mt <= 0) { run.mt = 0.25; checkMissions(); misHud();
     // which region the car is in. Crossing into another one is announced by name. A postcard, a finished mission or a new level is left to be read first; anything slighter gives way.
-    const rg = regAt(car.x, car.y); if (RW[rg] > 0.6 && rg !== run.reg) { run.reg = rg; if (!run.regs[rg]) { run.regs[rg] = 1; run.regN++; } if (!run.tut && !run.race && run.t > 2) run.regNote = rg; }
+    const rg = regAt(car.x, car.y); if (RW[rg] > 0.6 && rg !== run.reg) { run.reg = rg; if (!run.regs[rg]) { run.regs[rg] = 1; run.regN++; } if (!run.tut && !run.ch && run.t > 2) run.regNote = rg; }
     if (run.regNote >= 0 && (noteT <= 0 || $('note').className !== 'card')) { note(T('reg')[run.regNote], 'zone', 2.6); run.regNote = -1; }
     // over a great ridge for the first time: a prize, and word of it
     { const z = zoneAt(car.x, car.y); if (z > save.wall && !run.tut) { for (let k = save.wall + 1; k <= z; k++) { const c = [0, 100, 300][k]; save.coins += c; note(T('crossed', T('wallName')[k - 1], c), 'card', 5); } save.wall = z; persist(); coinsUI(); play('power', 1.2); spark(car.x, car.y - 60, 26); } }
     // the big map clears round the car, and a place that comes within range goes on both maps as a question mark
-    run.fogNew += uncover(car.x, car.y); const quiet = noteT <= 0 || $('note').className !== 'card';
-    for (const q of SITES) if (!save.cards.includes(q.id) && !save.spot.includes(q.id) && (q.x - car.x) ** 2 + (q.y - car.y) ** 2 < SPOT_R * SPOT_R) { save.spot.push(q.id); persist(); if (quiet && !run.tut) note(T('spot'), '', 2.6); play('tek', 1.3, 1.4); }
+    if (!run.ch) run.fogNew += uncover(car.x, car.y); const quiet = noteT <= 0 || $('note').className !== 'card';
+    if (!run.ch) for (const q of SITES) if (!save.cards.includes(q.id) && !save.spot.includes(q.id) && (q.x - car.x) ** 2 + (q.y - car.y) ** 2 < SPOT_R * SPOT_R) { save.spot.push(q.id); persist(); if (quiet && !run.tut) note(T('spot'), '', 2.6); play('tek', 1.3, 1.4); }
     // Early in a free run Baba says which way the nearest place still to be found lies, so there is always somewhere to head for.
-    if (!run.rum && run.t > 1.5 && !run.tut && !run.race && (quiet || run.t > 12)) { run.rum = 1; let best = null, bd = 1e9, beyond = false; for (const q of SITES) if (!save.cards.includes(q.id)) { if (!canReach(q)) { beyond = true; continue; } const d = Math.hypot(q.x - car.x, q.y - car.y); if (d < bd) { bd = d; best = q; } }
+    if (!run.rum && run.t > 1.5 && !run.tut && !run.ch && (quiet || run.t > 12)) { run.rum = 1; let best = null, bd = 1e9, beyond = false; for (const q of SITES) if (!save.cards.includes(q.id)) { if (!canReach(q)) { beyond = true; continue; } const d = Math.hypot(q.x - car.x, q.y - car.y); if (d < bd) { bd = d; best = q; } }
       if (best && quiet) note(T('rumour', T('dir')[Math.round(Math.atan2(best.x - car.x, car.y - best.y) / (Math.PI / 4) + 8) % 8]), 'baba', 4.2);
       else if (beyond && quiet) note(T('rumourWall', T('wallName')[nextGate() - 1], T('need')[nextGate() - 1]), 'baba', 5); } } // everything in reach is found: what is left lies over the next ridge
   if (run.tut) tutTick(dt);
-  if (run.race) { // race: clock, ghost recording, next checkpoint. Fuel does not run down.
-    run.rt += dt; run.recT -= dt; if (run.recT <= 0) { run.recT += 0.2; if (run.rec.length < 6000) run.rec.push(Math.round(car.x), Math.round(car.y), Math.round(car.ang * 100)); }
-    if (run.rv && (run.pt = (run.pt || 0) - dt) <= 0) { run.pt = 0.3; const me = playerE(); let pl = 1; for (let i = 0; i < RIVALS.length; i++) if (rivalAt(run.rv, i).e > me) pl++; if (pl !== run.place) { run.place = pl; $('mis').textContent = T('posHud', T('r_' + run.race.id), pl); } } // the place in the race, as it stands
-    const g = site(run.race.pts[run.ri]), dx = g.x - car.x, dy = g.y - car.y, rr = reach(g);
-    if (dx * dx + dy * dy < rr * rr) { run.ri++; play('power', 1.2); buzz(30); float(car.x, car.y - 110, (run.ri - 1) + ' / ' + (run.race.pts.length - 1), '#bff0c0'); if (run.ri >= run.race.pts.length) { finishRace(); return; } }
+  if (run.ch) { // the golden date challenge: the clock, the other cars, the dates. Fuel does not run down.
+    chTick(dt); if (st !== 'play') return;
   } else {
     if (!run.tut) run.fuel -= dt * (0.25 + 0.75 * Math.abs(thr)) * BURN; // the tank stays full during the first lesson
     if (!run.low && run.fuel < run.max * 0.2 && run.fuel > 0) { run.low = true; note(T('fuelLow'), '', 3); }
@@ -1562,11 +1658,11 @@ function render(dt) {
   const hw = W / 2 / zm + 8, hh = Hh / 2 / zm + 8, x0 = camx - hw, x1 = camx + hw, y0 = camy - hh, y1 = camy + hh;
   for (let iy = Math.floor(y0 / TS); iy <= Math.floor(y1 / TS); iy++) for (let ix = Math.floor(x0 / TS); ix <= Math.floor(x1 / TS); ix++) { const tl = tile(ix, iy); if (tl) c.drawImage(tl, ix * TS, iy * TS, TS + 0.6, TS + 0.6); }
   decals(c, x0, y0, x1, y1);
-  const racing = run.race && (st === 'play' || st === 'pause') && run.ri < run.race.pts.length, goal = racing ? site(run.race.pts[run.ri]) : null;
-  if (goal) { // the next checkpoint: a turning ring on the sand and a column of light
-    const rr = reach(goal); c.strokeStyle = 'rgba(31,122,116,.9)'; c.lineWidth = 7; c.setLineDash([24, 16]); c.lineDashOffset = -t * 50; c.beginPath(); c.arc(goal.x, goal.y, rr, 0, TAU); c.stroke(); c.setLineDash([]);
-    const lg = c.createLinearGradient(0, goal.y - 520, 0, goal.y); lg.addColorStop(0, 'rgba(255,250,240,0)'); lg.addColorStop(1, 'rgba(255,250,240,.5)'); c.fillStyle = lg; c.fillRect(goal.x - 20, goal.y - 520, 40, 520);
-  }
+  const goal = null, chOn = run.ch && st !== 'menu' && st !== 'load';
+  if (chOn) { // the edge of the arena: a dashed line on the sand with a pole and a red pennant every so often
+    const a = run.ch.arena; c.strokeStyle = 'rgba(255,250,240,.75)'; c.lineWidth = 8; c.setLineDash([30, 22]); c.lineDashOffset = -t * 20; c.beginPath(); c.arc(a.x, a.y, CH_R, 0, TAU); c.stroke(); c.setLineDash([]);
+    for (let i = 0; i < 48; i++) { const an = i / 48 * TAU, x = a.x + Math.cos(an) * CH_R, y = a.y + Math.sin(an) * CH_R; if (x < x0 - 60 || x > x1 + 60 || y < y0 - 90 || y > y1 + 30) continue;
+      c.strokeStyle = INK; c.lineWidth = 4; c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - 58); c.stroke(); c.fillStyle = i % 2 ? SHEMAGH : '#fffaf0'; c.beginPath(); c.moveTo(x, y - 58); c.lineTo(x + 26 + Math.sin(t * 6 + i) * 3, y - 50); c.lineTo(x, y - 42); c.closePath(); c.fill(); c.lineWidth = 2; c.stroke(); } }
   const tg = run.tut && !(run.tut.ok > 0) && (st === 'play' || st === 'pause') ? tutGoal() : null;
   if (tg) { // the first lesson's target: a turning ring and a column of light, and for the ramp, chevrons running up to it
     c.strokeStyle = 'rgba(200,32,43,.9)'; c.lineWidth = 6; c.setLineDash([16, 12]); c.lineDashOffset = -t * 40; c.beginPath(); c.arc(tg.x, tg.y, tg.r, 0, TAU); c.stroke(); c.setLineDash([]);
@@ -1584,9 +1680,9 @@ function render(dt) {
   if (st !== 'menu' && st !== 'load') {
     const eD = spr('date'), eC = spr('can'); c.fillStyle = 'rgba(60,30,15,.2)';
     for (let i = flyers.length - 1; i >= 0; i--) { const f = flyers[i]; f.life -= dt * 5.5; if (f.life <= 0) { flyers.splice(i, 1); continue; } const k = 1 - f.life, e = k * k; blit(c, eD, f.x + (car.x - f.x) * e, f.y + (car.y - 20 - f.y) * e - Math.sin(k * Math.PI) * 26); }
-    for (let i = 0; i < DATES.length; i++) { const o = DATES[i]; if (o.off || !inView(o.x, o.y, 20)) continue; c.beginPath(); c.ellipse(o.x + 2, o.y + 8, 6, 2.5, 0, 0, TAU); c.fill(); blit(c, eD, o.x, o.y - 5 - Math.sin(t * 3 + i) * 2.5); }
-    for (let i = 0; i < CANS.length; i++) { const o = CANS[i]; if (o.off || !inView(o.x, o.y, 30)) continue; c.beginPath(); c.ellipse(o.x + 2, o.y + 3, 12, 4, 0, 0, TAU); c.fill(); blit(c, eC, o.x, o.y - 3 - Math.sin(t * 2.4 + i) * 3); }
-    for (let i = 0; i < GOLD.length; i++) { const o = GOLD[i]; if (o.off || !inView(o.x, o.y, 60)) continue; const by = o.y - 12 - Math.sin(t * 2.6 + i) * 4, pu = 0.5 + 0.5 * Math.sin(t * 5 + i); // a golden date, glowing
+    if (!run.ch) for (let i = 0; i < DATES.length; i++) { const o = DATES[i]; if (o.off || !inView(o.x, o.y, 20)) continue; c.beginPath(); c.ellipse(o.x + 2, o.y + 8, 6, 2.5, 0, 0, TAU); c.fill(); blit(c, eD, o.x, o.y - 5 - Math.sin(t * 3 + i) * 2.5); }
+    if (!run.ch) for (let i = 0; i < CANS.length; i++) { const o = CANS[i]; if (o.off || !inView(o.x, o.y, 30)) continue; c.beginPath(); c.ellipse(o.x + 2, o.y + 3, 12, 4, 0, 0, TAU); c.fill(); blit(c, eC, o.x, o.y - 3 - Math.sin(t * 2.4 + i) * 3); }
+    for (let i = 0, G = run.ch ? run.ch.dates : GOLD; i < G.length; i++) { const o = G[i]; if (o.off || !inView(o.x, o.y, 60)) continue; const by = o.y - 12 - Math.sin(t * 2.6 + i) * 4, pu = 0.5 + 0.5 * Math.sin(t * 5 + i); // a golden date, glowing
       c.fillStyle = 'rgba(60,30,15,.2)'; c.beginPath(); c.ellipse(o.x + 2, o.y + 8, 12, 4.5, 0, 0, TAU); c.fill();
       c.fillStyle = `rgba(255,214,70,${0.28 + 0.2 * pu})`; c.beginPath(); c.arc(o.x, by, 22 + pu * 6, 0, TAU); c.fill();
       c.save(); c.translate(o.x, by); c.scale(1.9, 1.9); c.drawImage(eD.c, eD.x, eD.y, eD.w, eD.h); c.restore();
@@ -1598,16 +1694,14 @@ function render(dt) {
   for (const p of PROPS) if (!p.hide && inView(p.x, p.y, 130)) draws.push(p);
   for (const a of ANIMALS) if (inView(a.x, a.y, 90)) draws.push(a); for (const o of CLIMB) if (inView(o.x, o.y, 90)) draws.push(o);
   for (const o of RAMPS) if (inView(o.x, o.y, 90)) draws.push(o); for (const o of HOOPS) if (inView(o.x, o.y, 150)) draws.push(o);
-  if (racing && run.rv) for (let i = 0; i < RIVALS.length; i++) { const q = rivalAt(run.rv, i); if (inView(q.x, q.y, 120)) draws.push({ kind: 'rival', x: q.x, y: q.y, an: q.an, i, moving: run.cd <= 0 && !q.done }); } // the rivals
-  if (racing && run.ghost && run.cd <= 0) { // the ghost of your best run in this race
-    const g = run.ghost, u = run.rt / 0.2, i = Math.floor(u) * 3, f = u % 1;
-    if (i + 5 < g.length) { c.globalAlpha = 0.34; drawCar3D(c, g[i] + (g[i + 3] - g[i]) * f, g[i + 1] + (g[i + 4] - g[i + 1]) * f, 1, { ang: g[i + 2] / 100 + wrap((g[i + 5] - g[i + 2]) / 100) * f, speed: 200, spin: t * 8, t, col: COLORS.black }); c.globalAlpha = 1; }
-  }
+  if (chOn) for (const p of run.ch.riv) if (!p.gone && p.vis && inView(p.x, p.y, 120)) draws.push({ kind: 'rival', x: p.x, y: p.y, p }); // the other cars in the challenge
   draws.push(car); draws.sort((a, b) => (a.kind === 'ramp' ? a.y - 44 : a.y) - (b.kind === 'ramp' ? b.y - 44 : b.y)); // a ramp lies flat, so anything on it is drawn over it
   for (const o of draws) {
     if (o === car) { drawCar(c); continue; } if (o.kind === 'ramp') { drawRamp(c, o); continue; } if (o.kind === 'hoop') { drawHoop(c, o); continue; }
-    if (o.kind === 'rival') { const rv = RIVALS[o.i]; drawCar3D(c, o.x, o.y, 1, { ang: o.an, speed: o.moving ? 260 : 0, spin: o.moving ? t * 9 : 0, t, col: COLORS[rv.col], truck: rv.truck });
-      c.font = '800 17px "Baloo Bhaijaan 2", sans-serif'; c.textAlign = 'center'; c.lineWidth = 4; c.strokeStyle = INK; c.strokeText(T('rivals')[o.i], o.x, o.y - 92); c.fillStyle = COLORS[rv.col].main; c.fillText(T('rivals')[o.i], o.x, o.y - 92); continue; }
+    if (o.kind === 'rival') { const p = o.p, col = COLORS[p.col] || COLORS.white, cs = Math.cos(p.ang), sn = Math.sin(p.ang), al = p.lift || 0, ss = 1 - Math.min(0.4, al / 400);
+      c.save(); c.translate(p.x + 7 + al * 0.4, p.y + 9 + al * 0.3); c.rotate(p.ang); c.scale(ss, ss); c.fillStyle = 'rgba(60,30,15,.28)'; c.beginPath(); c.roundRect(-52, -33, 104, 66, 18); c.fill(); c.restore();
+      drawCar3D(c, p.x, p.y, 1, { ang: p.ang, pit: p.pit, rol: p.rol, lift: al, steer: p.steer, spin: p.spin, speed: p.speed, lat: -p.vx * sn + p.vy * cs, t, air: al > 20, col, truck: TRUCKS[p.truck] ? p.truck : 'classic' });
+      const tag = p.name + '  ' + p.sc; c.font = '800 18px "Baloo Bhaijaan 2", sans-serif'; c.textAlign = 'center'; c.lineWidth = 4; c.strokeStyle = INK; c.strokeText(tag, p.x, p.y - 124 - al); c.fillStyle = p.col === 'white' || p.col === 'black' ? '#ffe07a' : col.main; c.fillText(tag, p.x, p.y - 124 - al); continue; }
     if (o.kind === 'npc') { drawCar3D(c, o.x, o.y, 1, { ang: o.dir < 0 ? -Math.PI / 2 : Math.PI / 2, speed: o.wait > 0 ? 0 : 120, spin: o.wait > 0 ? 0 : t * 7, t, col: o.col, truck: o.truck }); continue; }
     const e = o.hx !== undefined ? spr(o.kind, (o.ph | 0) % 4) : spr(o.kind);
     c.fillStyle = 'rgba(60,30,15,.2)'; c.beginPath(); c.ellipse(o.x + e.w * 0.06, o.y + 1, e.w * 0.34, Math.min(9, e.w * 0.08), 0, 0, TAU); c.fill();
@@ -1654,7 +1748,7 @@ function drawMap(cnv, big) { // big: the whole reserve, for the map sheet. Other
   g.strokeStyle = INK; g.lineWidth = 2 * u; g.beginPath(); g.arc(px(CX), py(CY), R * k, 0, TAU); g.stroke();
   g.fillStyle = '#fffaf0'; g.strokeStyle = INK; g.lineWidth = u; const ra = big ? 0.8 * u : u, shown = (x, y) => seen(x, y) && (!big || fogAt(x, y)); // on the big map, ramps and golden dates show only where the haze has cleared
   for (const o of RAMPS) if (shown(o.x, o.y)) { g.save(); g.translate(px(o.x), py(o.y)); g.rotate(o.a); g.beginPath(); g.moveTo(4.5 * ra, 0); g.lineTo(-3 * ra, -3.4 * ra); g.lineTo(-3 * ra, 3.4 * ra); g.closePath(); g.fill(); g.stroke(); g.restore(); } // ramps, pointing the way they throw
-  if (live) { let best = null, bd = 1e9, any = false; g.fillStyle = SHEMAGH; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.2 * u;
+  if (live && !run.ch) { let best = null, bd = 1e9, any = false; g.fillStyle = SHEMAGH; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.2 * u;
     for (const o of CANS) if (!o.off) { const d = Math.hypot(o.x - cx, o.y - cy); if (d < bd) { bd = d; best = o; } if (!seen(o.x, o.y)) continue; if (d * k < lim) any = true; g.beginPath(); g.arc(px(o.x), py(o.y), (big ? 2.6 : 4) * u, 0, TAU); g.fill(); g.stroke(); }
     if (!big && !any && best) { const q = rim(best.x, best.y); g.beginPath(); g.arc(q[0], q[1], 4 * u, 0, TAU); g.fill(); g.stroke(); } // no jerrycan in sight: the nearest one shows at the edge, the way to drive for it
     g.fillStyle = '#ffd23c'; g.strokeStyle = INK; g.lineWidth = u; for (const o of GOLD) if (!o.off && shown(o.x, o.y)) { g.beginPath(); g.arc(px(o.x), py(o.y), (big ? 3.1 : 4) * u, 0, TAU); g.fill(); g.stroke(); } }
@@ -1662,20 +1756,20 @@ function drawMap(cnv, big) { // big: the whole reserve, for the map sheet. Other
   SITES.forEach((s, i) => { const on = save.cards.includes(s.id), home = !big && s.id === 'camp', r = (big ? 7 : 7.5) * u; if (!on && !save.spot.includes(s.id) && s.id !== 'camp') return; if (!home && !seen(s.x, s.y)) return; const q = home ? rim(s.x, s.y) : [px(s.x), py(s.y), 0]; // a place is on the maps once it has been found, or come near; the camp never leaves the round map
     g.fillStyle = on ? '#1f7a74' : '#d9b57f'; g.strokeStyle = q[2] ? '#fffaf0' : INK; g.lineWidth = 1.5 * u; g.beginPath(); g.arc(q[0], q[1], q[2] ? r * 0.8 : r, 0, TAU); g.fill(); g.stroke();
     g.fillStyle = on ? '#fffaf0' : INK; g.fillText(!on ? '?' : big ? String(i + 1) : '', q[0], q[1] + 0.5 * u);
-    if (live && on && REST[s.id] && !run.rest[s.id] && !run.race) { g.fillStyle = SHEMAGH; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.2 * u; g.beginPath(); g.arc(q[0] + r * 0.8, q[1] - r * 0.8, 3.2 * u, 0, TAU); g.fill(); g.stroke(); } }); // a red dot: this place can still fill the tank
+    if (live && on && REST[s.id] && !run.rest[s.id] && !run.ch) { g.fillStyle = SHEMAGH; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.2 * u; g.beginPath(); g.arc(q[0] + r * 0.8, q[1] - r * 0.8, 3.2 * u, 0, TAU); g.fill(); g.stroke(); } }); // a red dot: this place can still fill the tank
   if (big) { const names = T('reg'); g.font = `800 ${Math.round(8 * u)}px "Baloo Bhaijaan 2", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; // the five regions by name, each in the middle of its slice
     [[9800, -5600], [9000, -22400], [-8200, -25400], [900, -9000], [-9800, -5400]].forEach(([wx, wy], i) => { const x = px(wx), y = py(wy); g.lineWidth = 3 * u; g.strokeStyle = 'rgba(255,250,240,.8)'; g.strokeText(names[i + 1], x, y); g.fillStyle = INK; g.fillText(names[i + 1], x, y); });
     T('wallMap').forEach((nm, i) => { const x = px(-200), y = py(RNG[i].y + 700); g.lineWidth = 3 * u; g.strokeStyle = 'rgba(43,26,18,.75)'; g.strokeText(nm, x, y); g.fillStyle = '#fffaf0'; g.fillText(nm, x, y); }); } // and the two 'arqoubs, in white
-  if (run.race && live && run.rv) for (let i = 0; i < RIVALS.length; i++) { const q = rivalAt(run.rv, i), w = big ? [px(q.x), py(q.y)] : rim(q.x, q.y); g.fillStyle = COLORS[RIVALS[i].col].main; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.4 * u; g.beginPath(); g.arc(w[0], w[1], 4.4 * u, 0, TAU); g.fill(); g.stroke(); } // the rivals, each a dot in its own colour
-  if (run.race && live && run.ri < run.race.pts.length) { // the race route still to drive
-    g.strokeStyle = '#fffaf0'; g.lineWidth = 2.2 * u; g.setLineDash([5 * u, 4 * u]); g.beginPath(); g.moveTo(px(car.x), py(car.y)); for (let i = run.ri; i < run.race.pts.length; i++) { const q = site(run.race.pts[i]); g.lineTo(px(q.x), py(q.y)); } g.stroke(); g.setLineDash([]);
-    const q = site(run.race.pts[run.ri]), w = big ? [px(q.x), py(q.y)] : rim(q.x, q.y); g.strokeStyle = SHEMAGH; g.lineWidth = 3 * u; g.beginPath(); g.arc(w[0], w[1], (9 + Math.sin(t * 6) * 2) * u, 0, TAU); g.stroke();
-  }
+  if (run.ch && live) { const ch = run.ch, a = ch.arena; // the challenge: the arena's edge, its golden dates, and the other cars as dots in their colours
+    g.strokeStyle = '#fffaf0'; g.lineWidth = 2 * u; g.setLineDash([5 * u, 4 * u]); g.beginPath(); g.arc(px(a.x), py(a.y), CH_R * k, 0, TAU); g.stroke(); g.setLineDash([]);
+    g.fillStyle = '#ffd23c'; g.strokeStyle = INK; g.lineWidth = 0.8 * u; for (const d of ch.dates) if (!d.off) { g.beginPath(); g.arc(px(d.x), py(d.y), (big ? 1.6 : 2.6) * u, 0, TAU); g.fill(); g.stroke(); }
+    for (const p of ch.riv) if (!p.gone && p.vis) { const w = big ? [px(p.x), py(p.y)] : rim(p.x, p.y); g.fillStyle = (COLORS[p.col] || COLORS.white).main; g.strokeStyle = INK; g.lineWidth = 1.4 * u; g.beginPath(); g.arc(w[0], w[1], 4.4 * u, 0, TAU); g.fill(); g.stroke(); } }
   if (live) { g.save(); g.translate(px(car.x), py(car.y)); g.rotate(car.ang); g.fillStyle = SHEMAGH; g.strokeStyle = '#fffaf0'; g.lineWidth = 1.6 * u; const a = big ? 0.8 * u : 1.15 * u;
     g.beginPath(); g.moveTo(9 * a, 0); g.lineTo(-6 * a, -6 * a); g.lineTo(-3 * a, 0); g.lineTo(-6 * a, 6 * a); g.closePath(); g.fill(); g.stroke(); g.restore(); }
 }
 function hud() { // only touch the page when a value changes
-  if (run.race) { const key = (run.rt * 10 | 0) + '|' + run.ri; if (key === hudKey) return; hudKey = key; $('mDist').textContent = fmtTime(run.rt); $('mDates').textContent = (run.ri - 1) + '/' + (run.race.pts.length - 1); return; }
+  if (run.ch) { const ch = run.ch, sec = Math.ceil(ch.left), key = sec + '|' + chMine() + '|' + ch.riv.map(p => p.sc).join(); if (key === hudKey) return; hudKey = key; // the time left, my golden dates, and the standings
+    $('mDist').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); $('distBox').classList.toggle('hot', sec <= 10 && !ch.over); $('mDates').textContent = nf(chMine()); chBoard(); return; }
   const m = Math.round(run.dist / 8), f = Math.round(run.fuel / run.max * 100), key = m + '|' + f + '|' + run.dates; if (key === hudKey) return; hudKey = key;
   $('mDist').textContent = nf(m); $('mDates').textContent = nf(run.dates);
   $('fuelFill').style.transform = `scaleX(${f / 100})`; $('bar').classList.toggle('danger', f < 20);
@@ -1688,7 +1782,7 @@ function frame(now) {
   if (now - last < cap - 1.5) return;
   const dt = Math.min(0.05, (now - last) / 1000 || 0.016); last = now; t += dt;
   if (st === 'play') {
-    update(dt); if (st === 'play') { hud(); if (++miniTick % 6 === 0) drawMap($('mini')); }
+    update(dt); if (st === 'play' && run.ch && run.ch.online) O.tick(dt); if (st === 'play') { hud(); if (++miniTick % 6 === 0) drawMap($('mini')); }
     slow = dt > 0.024 ? slow + dt : Math.max(0, slow - dt * 0.5); // frames running slow for a few seconds: lower the render resolution
     if (slow > 3 && rs > 0.6) { rs = Math.max(0.6, rs - 0.15); slow = 0; resize(); }
   } else if (st === 'menu' || st === 'load') { camx = Math.cos(t * 0.07) * 150; camy = 20 + Math.sin(t * 0.07) * 90; engine(0, 0); }
@@ -1717,45 +1811,58 @@ function showMenu() {
   ['hud', 'mis', 'tut', 'miniBtn', 'pauseBtn', 'mute', 'over', 'pausePop', 'sheet'].forEach(id => show(id, false)); show('menu', true); coinsUI();
   const b = $('menuBest'); b.hidden = !save.best; b.textContent = T('best', save.best); releaseWake();
 }
-function startRun(rc, lesson, rivals) { // rc: a race to drive, or nothing for a free safari. lesson: give the first lesson again, asked for from How to play
+function startRun(cfg, lesson) { // cfg: a golden date challenge (arena, dur, seed; online also the players), or nothing for a free safari. lesson: give the first lesson again, asked for from How to play
   unlockAudio(); st = 'play'; newDay(); resetCar(); resetWorld();
   const u = save.up, tk = truckOf(); Object.assign(PH, { acc: ACC * (1 + 0.07 * u.engine) * tk.acc, grip: GRIP + 0.45 * u.tyres + tk.grip, rr: RR - 2.5 * u.tyres + tk.rr, tip: TIP + 0.022 * u.balance + tk.tip, pick: (56 + 24 * u.magnet) ** 2, hop: tk.hop, cl: tk.cl, turbo: u.turbo, drag: (1 + 0.02 * u.engine) * (1 - 0.025 * u.exhaust), gear: u.gear }); // drag: a stronger engine is mostly pull, for climbing and getting away; top speed rises with it only half as fast
   Object.assign(run, { dist: 0, dates: 0, air: 0, rolls: 0, cards: [], max: 100 + u.tank * 12 + tk.tank, over: 0, low: false, seen: {}, newBest: false, live: true, maxAir: 0, cans: 0, t: 0, d60: 0, maxSp: 0, far: 0, maxDrift: 0, maxTwo: 0, donuts: 0, reem: 0, seenT: {}, ramps: 0, hoops: 0, boosts: 0, gold: 0, tows: 0, stunt: 0, drift: 0, two: 0, flips: 0, spins: 0, chain: 0, chainT: 0, combo: 0, nr: 0, noRoll: 0, vis: [], cur: '', mdone: 0, mcoins: 0, lvlUp: 0, mt: 0, reg: 0, regs: { 0: 1 }, regN: 1, regNote: -1, rDist: 0, rAir: 0, rDrift: 0, rDates: 0, fogNew: 0, rum: 0, rest: {}, crestT: 1, crests: 0,
-    race: rc || null, ri: 1, rt: 0, cd: rc ? 3 : 0, cdn: 0, rec: [], recT: 0, ghost: rc && !rivals ? ghosts[raceKey(rc)] : null, done: null, rv: null, place: 0 }); run.fuel = run.max;
-  run.tut = !rc && (lesson || !save.tut) ? { i: 0, ok: 0, d0: 0, r0: 0, f0: 0 } : null; tutKey = ''; show('tut', !!run.tut); if (run.tut) tutHud(0, 0);
-  if (rc) { const a = site(rc.pts[0]), b = site(rc.pts[1]), an = Math.atan2(b.y - a.y, b.x - a.x), d = reach(a) + 40; car.x = a.x + Math.cos(an) * d; car.y = a.y + Math.sin(an) * d; car.ang = an; car.z = H(car.x, car.y); }
-  $('distLbl').textContent = rc ? '' : T('m'); $('dateLbl').textContent = rc ? T('cp') : T('dates'); show('fuelBox', !rc);
-  const mi = $('mis'); mi.textContent = ''; misKey = ''; mi.hidden = !rc; mi.classList.toggle('race', !!rc); if (rc && rivals) { run.rv = { tab: routeTable(rc, car.x, car.y), gold: rc.tg ? rc.tg[2] : raceTargets(rc)[2] - rc.pts.length - 0.5, at: [0, 0, 0] }; run.place = 4; mi.textContent = T('posHud', T('r_' + rc.id), 4); } else if (rc) mi.textContent = T('raceHud', T('r_' + rc.id), fmtTime(raceTargets(rc)[2])); else { for (const q of save.missions) { delete q.o; delete q.fresh; } misHud(true); }
+    ch: null, chCfg: cfg || null, cd: cfg ? 3 : 0, cdn: 0, done: null }); run.fuel = run.max;
+  run.tut = !cfg && (lesson || !save.tut) ? { i: 0, ok: 0, d0: 0, r0: 0, f0: 0 } : null; tutKey = ''; show('tut', !!run.tut); if (run.tut) tutHud(0, 0);
+  if (cfg) chStart(cfg);
+  $('distLbl').textContent = cfg ? '' : T('m'); $('dateLbl').textContent = cfg ? T('chGold') : T('dates'); show('fuelBox', !cfg); $('dateBox').classList.toggle('goldbox', !!cfg); $('distBox').classList.remove('hot');
+  const mi = $('mis'); mi.textContent = ''; misKey = ''; mi.hidden = !cfg; mi.classList.toggle('race', !!cfg); if (cfg) chBoard(); else { for (const q of save.missions) { delete q.o; delete q.fresh; } misHud(true); }
   camx = car.x; camy = car.y; hudKey = ''; joy.on = joy.hard = false; hintT = 0; for (const k in keys) keys[k] = 0;
-  ['menu', 'over', 'pausePop', 'sheet'].forEach(id => show(id, false)); ['hud', 'miniBtn', 'pauseBtn', 'mute'].forEach(id => show(id, true));
-  for (const a of ANIMALS) a.seen = 0;
+  ['menu', 'over', 'pausePop', 'sheet'].forEach(id => show(id, false)); ['hud', 'miniBtn', 'pauseBtn', 'mute'].forEach(id => show(id, true)); if (cfg && cfg.ro) show('pauseBtn', false); // an online challenge cannot be paused: the friends play on
+  O.hideLobby(); for (const a of ANIMALS) a.seen = 0;
   save.runs++; persist(); drawMap($('mini')); wake();
 }
-function pause() { if (st !== 'play') return; st = 'pause'; joy.on = false; show('pausePop', true); releaseWake(); }
+function pause() { if (st !== 'play' || (run.ch && run.ch.online)) return; st = 'pause'; joy.on = false; show('pausePop', true); releaseWake(); }
 function resume() { if (st !== 'pause') return; unlockAudio(); st = 'play'; show('pausePop', false); show('sheet', false); last = performance.now(); wake(); }
 async function endRun(early) {
   if (st !== 'play' && st !== 'pause') return;
-  const dn = run.done, raced = !!run.race;
+  const dn = run.done, raced = !!run.ch;
   tutEnd(); st = 'over'; joy.on = false; play(dn ? 'power' : 'lose'); releaseWake(); ['hud', 'mis', 'miniBtn', 'pauseBtn', 'pausePop', 'sheet'].forEach(id => show(id, false)); $('note').hidden = true;
-  const m = Math.round(run.dist / 8), air = Math.round(run.air * 10) / 10, cS = Math.floor(run.dates / 2), cD = Math.floor(m / 250), cA = Math.floor(run.stunt / 50), total = cS + cD + cA;
+  const m = Math.round(run.dist / 8), air = Math.round(run.air * 10) / 10, cS = Math.floor(run.dates / 2), cD = Math.floor(m / 250), cA = Math.floor(run.stunt / 50), total = raced ? 0 : cS + cD + cA; // a challenge pays its own prize (chFinish), not the safari's exchange
   run.newBest = !raced && m > save.best; if (run.newBest) save.best = m; save.coins += total;
   endDrift(); endTwo(); checkMissions(); addXP(m / 40 + run.dates / 2 + run.stunt / 25);
   for (const q of save.missions) { if (!q.done && MK[q.t][0] === 't') q.p = Math.min(q.n, mProg(q)); delete q.o; delete q.fresh; } // missions that add up over several runs keep their progress; the rest start again next run
   run.live = false; fillMissions(); persist();
   // ads hook, the same one the other Abood games offer: the results card waits for it, for 15 seconds at most
   try { if (typeof window.aboodAfterRun === 'function') await Promise.race([window.aboodAfterRun({ distance: m, dates: run.dates }), new Promise(r => setTimeout(r, 15000))]); } catch (e) {}
-  $('overQuote').textContent = pick(T('overQuote')); $('overTitle').textContent = raced ? (dn ? (dn.place ? T('place')[dn.place - 1] : T('medal' + dn.medal)) : T('raceQuit')) : run.newBest ? T('newBest') : T(early ? 'overTitleEnd' : 'overTitle');
-  $('overMsg').textContent = raced ? (dn ? T('raceMsg', fmtTime(dn.tm), fmtTime(dn.best)) : T('raceQuitMsg')) : T('overMsg', m, run.dates);
+  $('overQuote').textContent = pick(T('overQuote')); $('overTitle').textContent = raced ? (dn ? (dn.tie && dn.place === 1 ? T('chTie') : T('place')[dn.place - 1]) : T('chQuit')) : run.newBest ? T('newBest') : T(early ? 'overTitleEnd' : 'overTitle');
+  $('overMsg').textContent = raced ? (dn ? T('chMsg', dn.sc) : T('chQuitMsg')) : T('overMsg', m, run.dates);
   $('sDist').textContent = nf(m); $('sAir').textContent = air.toFixed(1); $('sBest').textContent = nf(save.best);
   $('swDates').textContent = nf(run.dates); $('swCoins').textContent = '+' + nf(total);
   $('swPartS').textContent = T('partS', run.dates, cS); $('swPartD').textContent = T('partD', m, cD); $('swPartA').textContent = T('partA', run.stunt, cA);
-  const extra = []; if (dn && dn.gain) extra.push(T('overMedal', dn.gain)); if (dn && dn.isBest) extra.push(T('overBestTime')); if (run.mdone) extra.push(T('overMis', run.mdone, run.mcoins)); if (run.combo > 1) extra.push(T('overCombo', run.combo)); if (run.lvlUp) extra.push(T('overLvl', run.lvlUp));
+  const extra = []; if (dn && dn.gain) extra.push(T('chPrize', dn.gain)); if (dn && dn.isBest) extra.push(T('chRecord')); if (run.mdone) extra.push(T('overMis', run.mdone, run.mcoins)); if (run.combo > 1) extra.push(T('overCombo', run.combo)); if (run.lvlUp) extra.push(T('overLvl', run.lvlUp));
   if (run.cards.length) extra.push(T('overCards', run.cards.map(id => T('s_' + id)).join(getLang() === 'ar' ? '، ' : ', ')));
   rankRow($('overRank')); if (wallGoal()) extra.push(wallGoal()); if (nextUnlock()) extra.push(nextUnlock());
   const oc = $('overCards'); oc.hidden = !extra.length; oc.textContent = extra.join(' · ');
   const ic = $('swDateIc').getContext('2d'); ic.setTransform(1, 0, 0, 1, 0, 0); ic.clearRect(0, 0, 64, 64); ic.setTransform(2.6, 0, 0, 2.6, 32, 34); aDate(ic);
-  coinsUI(); show('over', true);
+  chResults(raced ? dn : null); coinsUI(); show('over', true);
 }
+// The results card of a challenge: everyone's golden dates, best first, in place of the safari's numbers, and the buttons for what comes next.
+function chResults(dn) {
+  const box = $('chBox'); $('over').classList.toggle('ch', !!run.ch); box.hidden = !dn; box.innerHTML = '';
+  if (dn) dn.stand.forEach((q, i) => { const row = document.createElement('div'), n = document.createElement('span'), v = document.createElement('b'), top = q.sc === dn.stand[0].sc;
+    row.className = 'ch-row' + (q.me ? ' me' : '') + (top ? ' win' : ''); n.textContent = (i + 1) + '. ' + q.name + (q.gone ? ' · ' + T('chLeft') : ''); v.textContent = nf(q.sc); v.dir = 'ltr'; row.append(n, v); box.append(row); });
+  chButtons();
+}
+function chButtons() { // online, only the host starts the next round, once everyone is back from this one; the menu button leaves the room
+  const on = O.active() && st === 'over', again = $('againBtn'), host = O.isHost();
+  again.hidden = on && !host; again.disabled = on && !O.canRematch(); again.textContent = on ? T('mp_rematch') : run.ch ? T('chAgain') : T('again');
+  $('overMenuBtn').textContent = on ? T('mp_leave') : T('b_menu'); $('chHint').textContent = on ? (host ? (O.peers().filter(p => !p.gone).length < 3 && O.roomCode() ? T('mp_codeLine', O.roomCode()) : '') : T('mp_hint')) : ''; }
+function again() { if (O.active()) { if (O.isHost()) O.rematch(); return; } startRun(run.chCfg ? chCfg(run.chCfg.arena, run.chCfg.dur) : null); }
+const chCfg = (arena, dur) => ({ arena, dur, seed: crypto.getRandomValues(new Uint32Array(1))[0] || 1 }); // alone, every challenge is dealt afresh
 
 // sheets: postcards, garage, map, how to play
 let sheetId = null;
@@ -1770,7 +1877,7 @@ function siteIcon(cnv, id) {
   g.setTransform(k, 0, 0, k, bx, by); g.drawImage(e.c, e.x, e.y, e.w, e.h);
 }
 function openSheet(id) {
-  sheetId = id; const body = $('sheetBody'); body.innerHTML = ''; $('sheetTitle').textContent = T({ cards: 'cardsTitle', garage: 'garageTitle', map: 'mapTitle', help: 'helpTitle', missions: 'misTitle', races: 'raceTitle' }[id]);
+  sheetId = id; const body = $('sheetBody'); body.innerHTML = ''; $('sheetTitle').textContent = T({ cards: 'cardsTitle', garage: 'garageTitle', map: 'mapTitle', help: 'helpTitle', missions: 'misTitle', challenge: 'chTitle' }[id]);
   const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined) e.textContent = txt; return e; };
   if (id === 'cards') {
     body.append(el('p', 'label', T('cardsNote', save.cards.length, SITES.length))); const grid = el('div', 'cards');
@@ -1783,7 +1890,7 @@ function openSheet(id) {
       g.fillStyle = '#e9b872'; g.fillRect(0, 0, 192, 192); drawCar3D(g, 94, 160, tid === 'monster' ? 1.02 : tid === 'wagon' || tid === 'rail' ? 1.0 : 1.12, { ang: 0.95, steer: 0.5, speed: 90, t: 1, col: mineT, truck: tid });
       const btn = el('button', on || own ? 'sec' : '', on ? T('using') : own ? T('use') : locked ? T('locked', tk.lvl) : T('buy', tk.cost)); btn.type = 'button'; btn.disabled = on || locked;
       btn.onclick = () => { if (!own) { if (save.coins < tk.cost) return note(T('notEnough')); save.coins -= tk.cost; save.trucks.push(tid); note(T('bought')); play('power'); } save.truck = tid; persist(); coinsUI(); openSheet('garage'); };
-      card.append(cn, el('b', '', T('t_' + tid)), el('small', '', T('td_' + tid)), btn); tg.append(card); }
+      card.append(cn, el('b', '', T('t_' + tid)), el('small', '', T('td_' + tid))); if (own) { const uu = upOf(tid); card.append(el('small', 'upc', T('upCount', UPS.reduce((n, k) => n + uu[k], 0), UPS.reduce((n, k) => n + upMax(k), 0)))); } card.append(btn); tg.append(card); } // how far each car you own has been built up
     body.append(tg, el('p', 'label', T('colTitle'))); const grid = el('div', 'cards');
     for (const [cid, col] of Object.entries(COLORS)) {
       const own = save.colors.includes(cid), on = save.color === cid, card = el('div', 'card' + (on ? ' on' : '')), cn = mk(192, 192), g = cn.getContext('2d');
@@ -1792,7 +1899,7 @@ function openSheet(id) {
       btn.onclick = () => { if (!own) { if (save.coins < col.cost) return note(T('notEnough')); save.coins -= col.cost; save.colors.push(cid); note(T('bought')); play('power'); } save.color = cid; persist(); coinsUI(); openSheet('garage'); };
       card.append(cn, el('b', '', T('c_' + cid)), el('small', '', col.cost ? nf(col.cost) : T('free')), btn); grid.append(card);
     }
-    { const sb = el('div', 'stats'); carStats().forEach((v, i) => { const bar = el('div', 'pbar'), fill = el('i'); fill.style.width = Math.round(v * 100) + '%'; bar.append(fill); sb.append(el('span', '', T('stat')[i]), bar); }); body.append(grid, el('p', 'label', T('statTitle')), sb, el('p', 'label', T('upTitle'))); } // the car as it stands, in six bars
+    { const sb = el('div', 'stats'); carStats().forEach((v, i) => { const bar = el('div', 'pbar'), fill = el('i'); fill.style.width = Math.round(v * 100) + '%'; bar.append(fill); sb.append(el('span', '', T('stat')[i]), bar); }); body.append(grid, el('p', 'label', T('statTitle')), sb, el('p', 'label', T('upFor', T('t_' + save.truck))), el('p', 'hint', T('upNote'))); } // the car as it stands, in six bars
     const ug = el('div', 'cards'), mine = COLORS[save.color] || COLORS.white;
     for (const uid of UPS) { // six upgrades
       const lv = save.up[uid], card = el('div', 'card'), cn = mk(192, 192), g = cn.getContext('2d'); g.fillStyle = '#e9b872'; g.fillRect(0, 0, 192, 192);
@@ -1821,18 +1928,22 @@ function openSheet(id) {
         sb.onclick = () => { const cost = swapCost(); if (save.coins < cost) return note(T('notEnough')); save.coins -= cost; save.missions.splice(save.missions.indexOf(m), 1); fillMissions(m.t); persist(); coinsUI(); play('power'); openSheet('missions'); }; row.append(sb); }
       body.append(row); }
     body.append(el('p', 'hint', T('misNote', save.streak)));
-  } else if (id === 'races') {
-    body.append(el('p', 'label', T('raceNote')));
-    for (const rc of [dailyRace(), ...RACES]) { const key = raceKey(rc), tg = raceTargets(rc), med = save.medals[key] || 0, best = save.times[key], shut = !raceOpen(rc), locked = save.lvl < rc.lvl || shut, row = el('div', 'rrow' + (rc.id === 'daily' ? ' daily' : ''));
-      const info = el('div', 'rinfo'), tm = el('div', 'rtimes'); info.append(el('b', '', T('r_' + rc.id)), el('small', '', rc.pts.map(id => WAYS[id] ? T('bigDune') : save.cards.includes(id) ? T('s_' + id) : T('unknown')).join(getLang() === 'ar' ? ' ← ' : ' → ')));
-      tg.forEach((sec, i) => { const sp = el('span', 'md m' + (i + 1) + (med > i ? ' on' : '')); sp.append(el('i'), el('span', '', fmtTime(sec))); tm.append(sp); }); if (best) tm.append(el('span', 'best', T('bestTime', fmtTime(best)))); info.append(tm);
-      const btn = el('button', 'btn', save.lvl < rc.lvl ? T('locked', rc.lvl) : shut ? T('raceNeed') : T('racePractice')); btn.type = 'button'; btn.disabled = locked; btn.onclick = () => startRun(rc);
-      const won = save.wins[key], vs = el('button', 'btn vs', T('raceRivals', RACE_PAY[1] * Math.max(1, Math.round(raceLen(rc) / 8000)))), bx = el('div', 'rbtns'); vs.type = 'button'; vs.disabled = locked || !med; vs.onclick = () => startRun(rc, false, true); if (won) info.append(el('small', 'won', T('bestPlace', T('place')[won - 1]))); else if (!locked && !med) info.append(el('small', 'won', T('rivalsHint')));
-      bx.append(btn, vs); row.append(info, bx); body.append(row); }
+  } else if (id === 'challenge') { // the golden date challenge: how long, where, and against whom
+    body.append(el('p', 'label', T('chNote')));
+    const dr = el('div', 'ch-durs'); dr.append(el('b', '', T('chTime'))); for (const d of CH_DUR) { const b = el('button', 'chip' + (save.chD === d ? ' on' : ''), T('chDur', d)); b.type = 'button'; b.setAttribute('aria-pressed', save.chD === d); b.onclick = () => { save.chD = d; persist(); openSheet('challenge'); }; dr.append(b); } body.append(dr);
+    if (!arenaOpen(arenaOf(save.chA))) save.chA = 'home';
+    for (const a of ARENAS) { const open = arenaOpen(a), on = save.chA === a.id, row = el('div', 'rrow' + (on ? ' daily' : '')), info = el('div', 'rinfo'), best = [60, 180].map(d => save.chBest[a.id + ':' + d] || 0);
+      info.append(el('b', '', T('a_' + a.id)), el('small', '', T('ad_' + a.id))); if (best[0] || best[1]) info.append(el('small', 'won', T('chBest', best[0], best[1])));
+      const btn = el('button', on ? 'btn sec' : 'btn', on ? T('chPicked') : save.lvl < a.lvl ? T('locked', a.lvl) : !open ? T('raceNeed') : T('chPick')); btn.type = 'button'; btn.disabled = on || !open;
+      btn.onclick = () => { save.chA = a.id; persist(); openSheet('challenge'); }; row.append(info, btn); body.append(row); }
+    const go = el('div', 'ch-go'), solo = el('button', 'btn', T('chSolo')), fr = el('button', 'btn alt', T('mp_btn')); solo.type = fr.type = 'button';
+    solo.onclick = () => { closeSheet(); startRun(chCfg(save.chA, save.chD)); }; fr.onclick = () => { closeSheet(); O.open(); };
+    go.append(solo, fr); body.append(go, el('p', 'hint', T('chFoot', save.chWins)));
   } else { const ol = el('ol', 'help-list'); for (const line of T('help')) ol.append(el('li', '', line));
     if (st === 'menu') { const again = el('button', 'ghost again', T('tutAgain')); again.type = 'button'; again.onclick = () => { closeSheet(); startRun(null, true); }; body.append(again); } // Baba's first lesson, for anyone who wants it again
     // one line for support: the version, where it is running, and what the screen has reported (touches started / moved / cancelled, pointers down / cancelled, focus lost)
-    body.append(ol, el('p', 'diag', `${BUILD.startsWith('__') ? 'dev' : BUILD} · ${IOS ? 'iOS' : 'web'}${APP ? ' app' : ''} · touch ${diag.ts}/${diag.tm}/${diag.tc} · pointer ${diag.pd}/${diag.pc} · blur ${diag.bl}`)); }
+    const pv = el('div', 'help-privacy'); pv.append(el('p', '', T('help_privacy'))); if (O.gateDone()) { const rb = el('button', 'ghost', T('help_privacyReset')); rb.type = 'button'; rb.onclick = () => { O.resetGate(); openSheet('help'); }; pv.append(rb); } // online play: what is shared, and the grown-up's yes taken back
+    body.append(ol, pv, el('p', 'diag', `${BUILD.startsWith('__') ? 'dev' : BUILD} · ${IOS ? 'iOS' : 'web'}${APP ? ' app' : ''} · touch ${diag.ts}/${diag.tm}/${diag.tc} · pointer ${diag.pd}/${diag.pc} · blur ${diag.bl}`)); }
   show('sheet', true);
 }
 function closeSheet() { show('sheet', false); sheetId = null; if (st === 'pause' && $('pausePop').hidden) resume(); }
@@ -1847,7 +1958,7 @@ addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return; keys[e.code] = 1; if (/^(Arrow|Key[WASD]$|Space)/.test(e.code)) padUsed = false;
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   if (e.code === 'KeyP' || e.code === 'Escape') { if (!$('sheet').hidden) closeSheet(); else if (st === 'play') pause(); else if (st === 'pause') resume(); }
-  if (e.code === 'Enter' && $('sheet').hidden && $('langPick').hidden) { if (st === 'menu') startRun(); else if (st === 'over') startRun(run.race, false, !!run.rv); else if (st === 'pause') resume(); }
+  if (e.code === 'Enter' && $('sheet').hidden && $('langPick').hidden) { if (st === 'menu' && $('friend').hidden) startRun(); else if (st === 'over') again(); else if (st === 'pause') resume(); }
 });
 addEventListener('keyup', e => { keys[e.code] = 0; });
 // Steering: put a finger down and drag. Fingers are read from touch events where the browser has them, and each one is answered
@@ -1872,18 +1983,39 @@ addEventListener('pointercancel', () => { diag.pc++; });
 addEventListener('blur', () => { diag.bl++; joy.on = false; for (const k in keys) keys[k] = 0; });
 cv.addEventListener('contextmenu', e => e.preventDefault());
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
-$('startBtn').onclick = () => startRun(); $('againBtn').onclick = () => startRun(run.race, false, !!run.rv); $('overMenuBtn').onclick = showMenu;
+$('startBtn').onclick = () => startRun(); $('againBtn').onclick = again; $('overMenuBtn').onclick = () => { if (O.active()) O.leave(true); showMenu(); }; $('friendBtn').onclick = () => { unlockAudio(); O.open(); };
 $('pauseBtn').onclick = pause; $('resumeBtn').onclick = resume; $('pauseMenuBtn').onclick = () => endRun(true);
 $('tutSkip').onclick = () => tutEnd(false);
 $('mute').onclick = toggleMute; $('menuMute').onclick = toggleMute; $('sheetClose').onclick = closeSheet;
-$('miniBtn').onclick = () => { if (st === 'play') { st = 'pause'; joy.on = false; releaseWake(); openSheet('map'); } };
+$('miniBtn').onclick = () => { if (st === 'play' && !(run.ch && run.ch.online)) { st = 'pause'; joy.on = false; releaseWake(); openSheet('map'); } };
 document.querySelectorAll('[data-sheet]').forEach(b => { b.onclick = () => { unlockAudio(); openSheet(b.dataset.sheet); }; });
 document.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (b) setLang(b.dataset.lang); const p = e.target.closest('[data-pick]'); if (p) { setLang(p.dataset.pick); show('langPick', false); unlockAudio(); } });
 const fsEl = document.documentElement;
 if (fsEl.requestFullscreen && !IOS && !APP) { // not on iPad or iPhone: their full screen ends on a downward swipe, which a steering drag would trigger; the home-screen app is the way there
   show('fsBtn', true); $('fsBtn').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else fsEl.requestFullscreen().catch(() => {}); }; }
 onLang(() => { SPR.delete('gate'); tutKey = ''; coinsUI(); const b = $('menuBest'); b.textContent = T('best', save.best); if (sheetId && !$('sheet').hidden) openSheet(sheetId); });
-if (location.hash === '#debug') window.liwa = { car, run, save, joy, H, MK, TUT, startRun, showMenu, newDay, PH, TRUCKS, DATES, CANS, addXP, xpNeed, PROPS, SITES, R, RAMPS, HOOPS, PADS, GOLD, HILLS, newMission, fillMissions, mProg, mText, slots, startRoll, RACES, dailyRace, raceTargets, raceLen, drawMap, openSheet, region, regAt, RW, REG, ANIMALS, FOG, uncover, fogAt, fogPct, persist, parts, zoneAt, ridgeT, WT, WH, RNG, CX, CY, rimD, gateOK, gateMax, lockAt, raceOpen, RIVALS, rivalAt, carStats, WAYS, site, get audio() { return { state: actx && actx.state, engine: !!eng, gear: eng ? eng.gear : -1 }; }, step(n, dt = 1 / 60) { for (let i = 0; i < n && st === 'play'; i++) update(dt); }, get hb() { return joy.hard; }, get st() { return st; } }; // a handle for testing from the console
+if (location.hash === '#debug') window.liwa = { car, run, save, joy, H, MK, TUT, startRun, showMenu, newDay, PH, TRUCKS, DATES, CANS, addXP, xpNeed, PROPS, SITES, R, RAMPS, HOOPS, PADS, GOLD, HILLS, newMission, fillMissions, mProg, mText, slots, startRoll, ARENAS, BOTS, chCfg, chSpot, drawMap, openSheet, region, regAt, RW, REG, ANIMALS, FOG, uncover, fogAt, fogPct, persist, parts, zoneAt, ridgeT, WT, WH, RNG, CX, CY, rimD, gateOK, gateMax, lockAt, arenaOpen, upOf, O, carStats, WAYS, site, get audio() { return { state: actx && actx.state, engine: !!eng, gear: eng ? eng.gear : -1 }; }, step(n, dt = 1 / 60) { for (let i = 0; i < n && st === 'play'; i++) update(dt); }, get hb() { return joy.hard; }, get st() { return st; } }; // a handle for testing from the console
+// Online challenges (online.js): what it needs from the game, and what it tells the game. The host judges every golden date.
+O.init({ T, getLang,
+  save: () => save, persist, note: (m, ms) => note(m, '', (ms || 2600) / 1000), play, buzz, unlock: unlockAudio, toMenu: showMenu,
+  trucks: () => Object.keys(TRUCKS), myCar: () => ({ truck: save.truck, col: save.color }),
+  choice: () => ({ arena: arenaOpen(arenaOf(save.chA)) ? save.chA : 'home', dur: save.chD }),
+  cycle: k => { if (k === 'dur') save.chD = save.chD === 60 ? 180 : 60; else { const open = ARENAS.filter(arenaOpen), i = open.findIndex(a => a.id === save.chA); save.chA = open[(i + 1) % open.length].id; } persist(); },
+  drawCarCard: (cn, truck, col) => { const g = cn.getContext('2d'); g.fillStyle = '#e9b872'; g.fillRect(0, 0, 192, 192); drawCar3D(g, 94, 160, 1.05, { ang: 0.95, steer: 0.5, speed: 90, t: 1, col: COLORS[col] || COLORS.white, truck: TRUCKS[truck] ? truck : 'classic' }); },
+  onGo: cfg => { show('sheet', false); sheetId = null; startRun(cfg); },
+  snapshot: () => ({ x: Math.round(car.x), y: Math.round(car.y), a: Math.round(car.ang * 1000) / 1000, vx: Math.round(car.vx), vy: Math.round(car.vy), l: Math.round(Math.max(0, car.z - H(car.x, car.y))), p: Math.round(car.pit * 100) / 100, r: Math.round(car.rol * 100) / 100, sp: Math.round(car.vx * Math.cos(car.ang) + car.vy * Math.sin(car.ang)), st: Math.round(car.steer * 100) / 100 }),
+  onClaim: (pid, i, g) => { const ch = run.ch; if (!ch || !ch.online || !ch.host || ch.over) return; const d = ch.dates[i], p = ch.riv.find(q => q.pid === pid); if (d && p && d.g === g) chGive(d, p); else if (d && p) O.award(d.i, d.g, '', chScores(), pid); }, // first to ask is first served; a late or out-of-date ask is told where that date is now
+  onAward: m => { const ch = run.ch; if (!ch || !ch.online || ch.host) return; const d = ch.dates[m.i]; chScoresIn(m.sc); if (!d || m.g <= d.g) return;
+    const mine = m.w === O.myPid(); if (d.pend) { d.pend = false; ch.pend = Math.max(0, ch.pend - 1); if (!mine) float(d.x, d.y - 40, T('chBeat'), '#ffb0a0'); } else if (!mine) chFx(d, false);
+    d.g = m.g; chSpot(d); d.off = true; d.back = CH_BACK; },
+  onEnd: m => { const ch = run.ch; if (!ch || !ch.online || ch.host || run.done) return; chScoresIn(m.sc); for (const d of ch.dates) d.pend = false; ch.pend = 0; if (st === 'play' || st === 'pause') chFinish(); },
+  syncState: () => ({ seed: run.ch.seed, left: run.ch.left, gens: run.ch.dates.map(d => d.g), sc: chScores() }),
+  onSync: m => { const ch = run.ch; if (!ch || !ch.online || ch.host) return; (Array.isArray(m.gens) ? m.gens : []).forEach((g, i) => { const d = ch.dates[i]; if (d && g > d.g) { d.g = g; chSpot(d); d.off = false; d.back = 0; if (d.pend) { d.pend = false; ch.pend = Math.max(0, ch.pend - 1); } } }); chScoresIn(m.sc || {}); if (typeof m.left === 'number') ch.left = Math.min(ch.left, m.left); },
+  onPeers: () => { const ch = run.ch; if (ch && ch.online) for (const p of ch.riv) { const q = O.peers().find(x => x.pid === p.pid); if (!q || q.gone) p.gone = true; } if (st === 'over') chButtons(); },
+  onHostGone: () => { if (run.ch && run.ch.online && !run.done && (st === 'play' || st === 'pause')) chFinish(); else if (st === 'over') chButtons(); }, // the host's count is lost with the host: what this phone saw stands
+  onLeave: () => { if (st === 'over') chButtons(); else if ((st === 'play' || st === 'pause') && run.ch && run.ch.online && !run.done) endRun(true); }, // left the room mid-round: that round is not finished
+});
+onLang(() => O.relang());
 new ResizeObserver(resize).observe(cv); // after layout, before paint: the picture is never shown stretched
 
 // ---------- loading ----------
@@ -1902,7 +2034,6 @@ new ResizeObserver(resize).observe(cv); // after layout, before paint: the pictu
   for (const k of Object.keys(KIND)) { if (k === 'camel' || k === 'oryx' || k === 'gazelle') for (let q = 0; q < 4; q++) spr(k, q); else spr(k); } // bake every sprite once
   { const fc = $('tutFace').getContext('2d'); fc.setTransform(2, 0, 0, 2, 40, 190); fc.lineJoin = fc.lineCap = 'round'; person(fc, 0, 0, 0.6, BABA); } // Baba's face for the first lesson's card
   prog(1); $('ldMsg').textContent = T('ready'); await nextFrame();
-  const today = dayKey(); for (const o of [save.medals, save.times, ghosts]) for (const k of Object.keys(o)) if (k.startsWith('daily:') && k !== 'daily:' + today) delete o[k];
   fillMissions(); showMenu(); $('loader').classList.add('done');
   const gift = dayGift(); setTimeout(() => { $('loader').hidden = true; }, 500);
   if (grew) setTimeout(() => { if (st === 'menu') note(T('grew'), 'card', 8); }, gift ? 6400 : 900); // after the daily gift's note, if there was one

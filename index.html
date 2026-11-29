@@ -29,6 +29,7 @@
 <link rel="preload" href="assets/fonts/baloo-bhaijaan-2-arabic-800-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/baloo-bhaijaan-2-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="modulepreload" href="js/game.js?v=__BUILD__">
+<link rel="modulepreload" href="js/online.js?v=__BUILD__">
 <link rel="stylesheet" href="css/style.css?v=__BUILD__">
 </head>
 <body>
@@ -68,10 +69,13 @@
         <p class="kicker" data-i18n="kicker"></p>
         <h1 data-i18n="title">عبود في ليوا</h1>
         <p class="story" data-i18n="story"></p>
-        <button class="btn launch" id="startBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h5M3 12h5M2 16h5M12 6l6 6-6 6M18 12h-7"/></svg><span data-i18n="start">يلا سفاري!</span></button>
+        <div class="start-row">
+          <button class="btn launch" id="startBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h5M3 12h5M2 16h5M12 6l6 6-6 6M18 12h-7"/></svg><span data-i18n="start">يلا سفاري!</span></button>
+          <button class="btn alt" id="friendBtn" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3.5"/><circle cx="17" cy="9" r="3"/><path d="M2 20a6 6 0 0 1 12 0M13.5 20a4.5 4.5 0 0 1 8.5-2"/></svg><span data-i18n="mp_btn"></span></button>
+        </div>
         <div class="menu-grid">
           <button class="tile" type="button" data-sheet="missions"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12l7-7M16 5h3v3"/></svg><span data-i18n="b_missions"></span></button>
-          <button class="tile" type="button" data-sheet="races"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 5h13l-3 4 3 4H5"/></svg><span data-i18n="b_races"></span></button>
+          <button class="tile" type="button" data-sheet="challenge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3.6 0 6 3.4 6 8.2C18 16 15.4 21 12 21s-6-5-6-9.8C6 6.4 8.4 3 12 3z"/><path d="M12 3c-.6-1 .2-1.8 1.4-2"/><path d="M9.5 9c.4-1.4 1.2-2.2 2.2-2.6"/></svg><span data-i18n="b_challenge"></span></button>
           <button class="tile" type="button" data-sheet="cards"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 15l5-4 4 3 3-2 6 4"/><circle cx="16" cy="9" r="1.4"/></svg><span data-i18n="b_cards"></span></button>
           <button class="tile" type="button" data-sheet="garage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15l1.5-5a2 2 0 0 1 2-1.5h9a2 2 0 0 1 2 1.5L20 15v3H4z"/><circle cx="8" cy="18" r="2"/><circle cx="16" cy="18" r="2"/></svg><span data-i18n="b_garage"></span></button>
           <button class="tile" type="button" data-sheet="map"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg><span data-i18n="b_map"></span></button>
@@ -105,12 +109,14 @@
           </div>
           <div class="swap-parts"><span id="swPartS"></span><span id="swPartD"></span><span id="swPartA"></span></div>
         </div>
+        <div class="ch-box" id="chBox" hidden></div>
         <div class="rank" id="overRank"></div>
         <p class="route-line" id="overCards"></p>
         <div class="over-actions">
           <button class="btn" id="againBtn" type="button" data-i18n="again"></button>
           <button class="ghost" id="overMenuBtn" type="button" data-i18n="b_menu"></button>
         </div>
+        <p class="hint ch-hint" id="chHint"></p>
       </div>
     </div>
   </div>
@@ -127,6 +133,37 @@
   <div class="panel sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
     <div class="sheet-top"><h2 id="sheetTitle"></h2><div class="coinpill"><i class="coin" aria-hidden="true"></i><span class="coinVal">0</span></div><button class="ghost" id="sheetClose" type="button" data-i18n="b_close"></button></div>
     <div class="sheet-body" id="sheetBody"></div>
+  </div>
+</div>
+
+<!-- ============ challenge your friends: lobby (grown-up gate → create / join → the room) and its pop card ============ -->
+<div class="overlay" id="friend" hidden>
+  <div class="panel pick friend" role="dialog" aria-modal="true" aria-labelledby="fTitle">
+    <p class="kicker" data-i18n="mp_kicker"></p>
+    <h2 id="fTitle" data-i18n="mp_title"></h2>
+    <div class="f-vs" id="fVs" hidden></div>
+    <p class="f-status" id="fStatus" role="status" aria-live="polite"></p>
+    <div class="f-sets" id="fSets" hidden><button class="chip" id="fArena" type="button"></button><button class="chip" id="fDur" type="button"></button></div>
+    <div class="f-gate" id="fGate" hidden>
+      <p class="f-gate-text" data-i18n="mp_gateText"></p>
+      <label class="f-field"><span id="fGateQ"></span><input id="fGateA" type="text" inputmode="numeric" maxlength="4" autocomplete="off" dir="ltr"></label>
+    </div>
+    <div class="f-choose" id="fChoose" hidden>
+      <div class="f-name-row"><span data-i18n="mp_name"></span><button class="name-tag" id="fNameBtn" type="button" data-i18n-aria="mp_editName" aria-label="غيّر الاسم"><b id="fNameTxt"></b><svg class="si" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></svg></button></div>
+    </div>
+    <p class="f-code" id="fCodeBig" dir="ltr" hidden></p>
+    <div class="f-load" id="fLoad" hidden><div class="ld-bar f-bar" aria-hidden="true"><i id="fLoadFill"></i></div><p class="f-load-hint" id="fLoadHint"></p></div>
+    <p class="hint" data-i18n="mp_rules"></p>
+    <div class="f-actions"><button class="btn" id="fGo" type="button" hidden></button><button class="btn alt" id="fJoin" type="button" data-i18n="mp_join" hidden></button><button class="ghost" id="fLeave" type="button" data-i18n="mp_leave"></button></div>
+  </div>
+</div>
+<div class="overlay" id="fPop" hidden>
+  <div class="panel pick f-pop" role="dialog" aria-modal="true" aria-labelledby="fPopTitle">
+    <p class="pick-title" id="fPopTitle"></p>
+    <input class="f-pop-name" id="fPopName" type="text" maxlength="12" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" data-i18n-aria="mp_name" aria-label="اسمك في السباق">
+    <div class="otp" id="fPopCode" dir="ltr" role="group" data-i18n-aria="mp_codePop" aria-label="رمز الغرفة"><input inputmode="numeric" autocomplete="one-time-code" aria-label="1"><input inputmode="numeric" aria-label="2"><input inputmode="numeric" aria-label="3"><span aria-hidden="true"></span><input inputmode="numeric" aria-label="4"><input inputmode="numeric" aria-label="5"><input inputmode="numeric" aria-label="6"></div>
+    <p class="f-pop-hint" id="fPopHint"></p>
+    <div class="f-actions"><button class="btn" id="fPopOk" type="button"></button><button class="ghost" id="fPopCancel" type="button" data-i18n="mp_cancel"></button></div>
   </div>
 </div>
 

@@ -9,7 +9,10 @@ const ASSETS = [
   './css/style.css',
   './js/game.js',
   './js/i18n.js',
+  './js/online.js',
+  './js/net.js',
   './js/vendor/zzfx.js',
+  './js/vendor/peerjs.min.js', // online play loads it only when the lobby opens; cached so the lobby still opens without a connection
   './assets/fonts/baloo-bhaijaan-2-arabic-500-normal.woff2',
   './assets/fonts/baloo-bhaijaan-2-arabic-700-normal.woff2',
   './assets/fonts/baloo-bhaijaan-2-arabic-800-normal.woff2',
